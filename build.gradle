@@ -1,0 +1,100 @@
+plugins {
+	id 'java'
+	id 'org.springframework.boot' version '4.1.0'
+	id 'io.spring.dependency-management' version '1.1.7'
+}
+
+group = 'com.qpixel'
+version = '0.0.1-SNAPSHOT'
+
+java {
+	toolchain {
+		languageVersion = JavaLanguageVersion.of(17)
+	}
+}
+
+repositories {
+	mavenCentral()
+}
+
+ext {
+	set('springAiVersion', "2.0.0")
+}
+
+dependencies {
+    implementation 'org.springframework.boot:spring-boot-starter-security'
+    implementation 'org.springframework.boot:spring-boot-starter-oauth2-resource-server'
+    implementation 'org.springframework.boot:spring-boot-starter-session-jdbc'
+    implementation 'org.springframework.boot:spring-boot-starter-actuator'
+    testImplementation 'org.springframework.security:spring-security-test'
+
+	implementation 'org.springframework.boot:spring-boot-starter-data-jpa'
+	implementation 'org.springframework.boot:spring-boot-starter-validation'
+	implementation 'org.springframework.boot:spring-boot-starter-webmvc'
+	implementation 'org.springframework.ai:spring-ai-pdf-document-reader'
+	implementation 'org.springdoc:springdoc-openapi-starter-webmvc-ui:3.0.3'
+	implementation 'net.sourceforge.tess4j:tess4j:5.6.0'
+	implementation 'org.apache.pdfbox:pdfbox:2.0.37'
+	compileOnly 'org.projectlombok:lombok'
+	runtimeOnly 'org.postgresql:postgresql'
+	annotationProcessor 'org.projectlombok:lombok'
+	testImplementation 'org.springframework.boot:spring-boot-starter-data-jpa-test'
+	testImplementation 'org.springframework.boot:spring-boot-starter-validation-test'
+	testImplementation 'org.springframework.boot:spring-boot-starter-webmvc-test'
+	testRuntimeOnly 'com.h2database:h2'
+	testCompileOnly 'org.projectlombok:lombok'
+	testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+	testAnnotationProcessor 'org.projectlombok:lombok'
+}
+
+dependencyManagement {
+	imports {
+		mavenBom "org.springframework.ai:spring-ai-bom:${springAiVersion}"
+	}
+}
+
+tasks.named('test') {
+	useJUnitPlatform()
+	maxHeapSize = "2g"
+}
+
+tasks.register('startScanner') {
+	doLast {
+		def scannerDir = file('scanner-client')
+		def isWindows = System.getProperty('os.name').toLowerCase().contains('win')
+		def venvPython = isWindows
+				? new File(scannerDir, '.venv/Scripts/python.exe')
+				: new File(scannerDir, '.venv/bin/python')
+
+		def cmd = venvPython.exists()
+				? [venvPython.absolutePath, 'main.py']
+				: (isWindows ? ['python', 'main.py'] : ['python3', 'main.py'])
+
+		logger.lifecycle(">>> Starting EDI Scanner Client on http://localhost:8000...")
+		def process = new ProcessBuilder(cmd)
+				.directory(scannerDir)
+				.inheritIO()
+				.start()
+
+		Runtime.runtime.addShutdownHook(new Thread({
+			if (process.isAlive()) {
+				logger.lifecycle(">>> Stopping EDI Scanner Client...")
+				try {
+					process.descendants().forEach { it.destroyForcibly() }
+				} catch (Throwable ignored) {
+				}
+				process.destroyForcibly()
+			}
+		}))
+	}
+}
+
+tasks.named('bootRun') {
+	mustRunAfter 'startScanner'
+}
+
+tasks.register('runWithScanner') {
+	group = 'application'
+	description = 'Runs Spring Boot backend and Python scanner client together'
+	dependsOn 'startScanner', 'bootRun'
+}

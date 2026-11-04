@@ -1,0 +1,12 @@
+# Python local scan agent artifacts
+.venv/
+.venv32/
+__pycache__/
+*.py[cod]
+*.pyd
+.pytest_cache/
+.env
+*.log
+build/
+dist/
+*.spec

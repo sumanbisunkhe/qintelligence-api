@@ -1,0 +1,28 @@
+fastapi>=0.110
+uvicorn>=0.29
+# WebSocket transport for the /ws endpoint (uvicorn has no WS support without
+# one of these; without it every handshake falls through to HTTP -> 404).
+websockets>=13.0
+httpx>=0.27
+python-dotenv>=1.0
+pillow>=10.0
+
+# Windows TWAIN driver (pytwain). Requires a Python build that matches your
+# scanner driver's bitness; see README.
+pytwain>=2.3.0 ; platform_system == "Windows"
+numpy>=1.24 ; platform_system == "Windows"
+
+# Windows Image Acquisition (WIA) via the WIA scripting COM object. Provides an
+# automated scan path for scanners that only ship a WIA driver (most Brother
+# DCP/MFC consumer MFPs).
+comtypes>=1.2.0 ; platform_system == "Windows"
+
+# ControlCenter4 folder watcher (cc4_watcher.py) - monitors the CC4 "Scan"
+# output folder and POSTs to the agent when the physical button saves a file.
+watchdog>=4.0
+requests>=2.31
+
+# Linux SANE driver (needs sane-utils/sane-backends installed on the OS).
+python-sane>=2.7 ; platform_system == "Linux"
+cryptography>=46,<47
+python-multipart>=0.0.20
