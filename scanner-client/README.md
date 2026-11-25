@@ -26,6 +26,7 @@ format, and your React frontend just does one `POST http://localhost:8000/scan`.
   with a Python build **matching the driver's bitness** (most installers are
   32-bit; if `ImportError: DLL load failed` occurs, install 32-bit Python and
   re-`pip install twain numpy`).
+- **macOS:** install `sane-backends` with Homebrew and verify the scanner appears in `scanimage -L`. Direct capture requires a SANE-compatible scanner.
 - **Linux:** `sane-utils` / `sane-backends` installed and the scanner visible
   to `scanimage -L`.
 
@@ -62,7 +63,7 @@ printer software becomes one document, is uploaded automatically, and enters
 recognition. Verification remains a separate review action; scanning does not
 approve a record.
 
-1. Start the backend. Its scanner upload endpoint does not require authentication.
+1. Start the backend with `SCANNER_UPLOAD_TOKEN` set. In the admin sidebar, open **Settings** and select **Automatic document scanning**.
 2. Ensure the scanner computer can reach the backend.
 3. In `scanner-client/.env`, configure:
 
@@ -70,6 +71,7 @@ approve a record.
    SCANNER_BUTTON_AUTO_UPLOAD=true
    SCANNER_BUTTON_UPLOAD_URL=http://localhost:8080/api/v1/scanner/documents
    SCANNER_TOKEN=<your existing local pairing token>
+   SCANNER_UPLOAD_TOKEN=<same value as the backend>
    CC4_WATCH_DIR=C:\Users\YourUser\Pictures\ControlCenter4\Scan
    EDI_UPLOAD_DOCUMENT_TYPE=MISCELLANEOUS
    ```
@@ -96,9 +98,9 @@ capture queued rather than deleting it.
 This automation applies to files delivered through the watched folder. It does
 not install vendor drivers or configure the physical button itself.
 
-### macOS and diagnosing a disconnected button
+### Folder-based scans and diagnosing a disconnected button
 
-On macOS, set `SCANNER_DRIVER=folder` and `SCANNER_WATCH_DIR` to the **actual**
+For folder-based scans, set `SCANNER_DRIVER=folder` and `SCANNER_WATCH_DIR` to the **actual**
 output folder used by the scanner software. This mode receives existing files;
 it does not emulate a scanner or trigger a hardware scan from the browser.
 The physical button must already cause the vendor software to save a file.
@@ -109,7 +111,48 @@ Run `python check_button.py` on the scanner computer. It checks the configured
 folder, running agent version, pairing credential, automatic upload setting,
 and backend upload authentication without acquiring or uploading any document.
 Restart `main.py`, `cc4_watcher.py`, and the backend after changing configuration.
-Backend uploads do not require an upload credential. Local scanner pairing still uses `SCANNER_TOKEN`.
+Backend automatic uploads use `SCANNER_UPLOAD_TOKEN`. Local scanner pairing uses `SCANNER_TOKEN`.
+
+## Prompted scanning from a claim case
+
+- **macOS:** run `brew install sane-backends`, then `scanimage -L` on the scanner computer. Set `SCANNER_DRIVER=scanimage` in the agent's `.env` (or use `auto` on macOS) and restart the agent. If SANE cannot detect your model, use the vendor software with folder mode.
+- **Windows:** set `SCANNER_DRIVER=twain` or `SCANNER_DRIVER=wia` to match the installed vendor driver, then restart the agent.
+
+An administrator can select **Prompted document scanning** in **Settings**.
+Run the scanner agent with the workstation's hardware driver and the web app
+origin configured in `SCANNER_CORS_ORIGINS`. In **Settings → Scanner pairing**,
+save the same `SCANNER_TOKEN` used by the local agents that will run prompted
+scans. Use the updated agent on each workstation. Operators select **Scan
+documents** in their claim case and choose a document type.
+
+QScan uses one pairing configuration for the workspace. The backend encrypts
+the saved token with a key derived from `JWT_SECRET` and supplies the browser
+with short-lived scan credentials. Save the scanner token again after changing
+`JWT_SECRET`.
+Use **Single document** for one capture or **Batch** to load and scan each
+document in turn. With an automatic document feeder, one capture can contain
+multiple pages. Each captured document is added to the current case and queued
+for OCR.
+
+### Assign physical-button scans to a claim case
+
+1. Configure the scanner's software to save to `SCANNER_WATCH_DIR`.
+2. Set `SCANNER_BUTTON_ASSIGN_CASE=true` in the scanner agent's `.env`.
+   This is the default on macOS with `SCANNER_DRIVER=folder`.
+3. Start the updated agent with `./gradlew runWithScanner` or `python main.py`.
+   It starts the folder watcher for the inbox when the watch folder exists.
+4. In QScan, enable **Prompted document scanning** and save the pairing token.
+5. Press **Scan** on the printer. Under **Claim Cases → Scan inbox**, choose
+   **Assign scans**, select a case and document type, then save.
+
+Inbox scans stay on the workstation until assigned. A multipage PDF becomes
+one document. Separate files can be assigned together. Inbox scans bypass
+automatic uploads even when the workstation has automatic upload enabled.
+Windows direct scanning remains available through **Scan documents**.
+
+Both scanning modes can be enabled together. Turning off Automatic
+pauses automatic scanner uploads. The workstation retains queued files and retries
+delivery. The physical scanner's own software can still save files locally.
 
 ## API
 

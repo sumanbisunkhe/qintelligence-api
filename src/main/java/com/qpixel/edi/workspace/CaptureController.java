@@ -69,6 +69,7 @@ public class CaptureController {
               AND lower(CAST(d.id AS VARCHAR)) LIKE ?
               AND (CAST(? AS VARCHAR) IS NULL OR EXISTS (SELECT 1 FROM document_custody custody WHERE custody.document_id=d.id AND lower(custody.holder)=?)
                    OR (? = true AND d.capture_state='OPEN' AND EXISTS (SELECT 1 FROM audit_events a WHERE a.resource_id=CAST(d.id AS VARCHAR) AND a.action='CAPTURE_STARTED' AND lower(a.actor)=?)))
+            """ + com.qpixel.edi.auth.DocumentAccess.forwardedFilter() + " " + """
             ORDER BY d.updated_at DESC,d.id LIMIT 10
             """,(rs,n)->new SavedCapture(rs.getObject("id",UUID.class),rs.getString("document_name"),rs.getString("document_type_raw"),rs.getString("claim_id"),rs.getString("claim_number"),rs.getString("claimant_name"),rs.getInt("saved_pages"),rs.getObject("updated_at",java.time.OffsetDateTime.class)),unfinished,"%"+query+"%",com.qpixel.edi.auth.DocumentAccess.viewer(),com.qpixel.edi.auth.DocumentAccess.viewer(),unfinished,com.qpixel.edi.auth.DocumentAccess.viewer());
     }

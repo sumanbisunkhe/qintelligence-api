@@ -1,4 +1,4 @@
-"""Scan sources: TWAIN (Windows), SANE (Linux) and a mock provider.
+"""Scan sources for Windows, macOS, Linux, and mock setups.
 
 All providers return vanilla PIL images so the rest of the agent never has to
 care which driver produced the pixels.
@@ -6,7 +6,13 @@ care which driver produced the pixels.
 
 from __future__ import annotations
 
+import os
+import re
+import shutil
+import subprocess
 import sys
+import tempfile
+from pathlib import Path
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -163,6 +169,83 @@ class TwainProvider(BaseProvider):
             except Exception:
                 pass
         return images
+
+
+class ScanImageProvider(BaseProvider):
+    """Direct hardware capture through the SANE command-line driver on macOS."""
+
+    name = "scanimage"
+
+    def _run(self, *args: str, timeout: int = 30) -> subprocess.CompletedProcess:
+        executable = next((path for candidate in ("scanimage", "/opt/homebrew/bin/scanimage", "/usr/local/bin/scanimage")
+                           if (path := shutil.which(candidate))), None)
+        if not executable:
+            raise ScanError("The macOS scanner driver is missing. Run brew install sane-backends, then check scanimage -L.")
+        try:
+            return subprocess.run([executable, *args], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                                  errors="replace", timeout=timeout, env={**os.environ, "LC_ALL": "C"})
+        except subprocess.TimeoutExpired as exc:
+            raise ScanError("The scanner driver timed out. Check the scanner and try again.") from exc
+        except OSError as exc:
+            raise ScanError("Could not launch the scanner driver.") from exc
+
+    @staticmethod
+    def _check(result: subprocess.CompletedProcess) -> None:
+        if result.returncode:
+            lines = result.stderr.strip().splitlines()
+            message = lines[-1] if lines else "The scanner driver returned an error."
+            raise ScanError(message)
+
+    def list_sources(self) -> List[str]:
+        result = self._run("--formatted-device-list=%d%n")
+        self._check(result)
+        return [name.strip() for name in result.stdout.splitlines() if name.strip() and not name.startswith("test:")]
+
+    def scan(self, options: ScanOptions) -> List[Image.Image]:
+        devices = self.list_sources()
+        if not devices:
+            raise ScanError("No compatible scanner was detected. Check the USB connection and run scanimage -L on this Mac.")
+        device = options.source or devices[0]
+        if device not in devices:
+            raise ScanError("The selected scanner is unavailable.")
+        driver = self._run(f"--device-name={device}", "--help")
+        self._check(driver)
+        modes = {"color": "Color", "grayscale": "Gray", "bw": "Lineart"}
+        mode = modes.get(options.color_mode.lower(), "Color")
+        args = [f"--device-name={device}", "--format=png", f"--resolution={options.resolution}", f"--mode={mode}"]
+        available_sources = re.search(r"^\s*--source\s+(.+?)(?:\s+\[[^\]]*\])?\s*$", driver.stdout, re.MULTILINE)
+        sources = [source.strip() for source in available_sources[1].split("|")] if available_sources else []
+        if options.auto_feed:
+            feeder = next((source for source in sources if re.search(r"feeder|\badf\b", source, re.I)
+                           and "duplex" not in source.lower()), None)
+            if not feeder:
+                feeder = next((source for source in sources if re.search(r"feeder|\badf\b", source, re.I)), None)
+            if not feeder:
+                raise ScanError("The scanner driver did not expose an automatic document feeder. Try scanning without the feeder.")
+            args.append(f"--source={feeder}")
+        else:
+            flatbed = next((source for source in sources if "flatbed" in source.lower()), None)
+            if flatbed:
+                args.append(f"--source={flatbed}")
+
+        with tempfile.TemporaryDirectory(prefix="qscan-") as directory:
+            count = options.pages if options.auto_feed else 1
+            pattern = str(Path(directory) / "page-%03d.png")
+            result = self._run(*args, f"--batch={pattern}", f"--batch-count={count}", timeout=max(120, count * 30))
+            pages = sorted(Path(directory).glob("page-*.png"))
+            # SANE status 7 is an empty feeder. Complete pages already written are valid.
+            if result.returncode == 7:
+                if not pages:
+                    raise ScanError("The feeder is empty. Load the document and try again.")
+            else:
+                self._check(result)
+            if not pages:
+                raise ScanError("The scanner did not return any pages.")
+            images = []
+            for page in pages:
+                with Image.open(page) as image:
+                    images.append(image.copy())
+            return images
 
 
 class SaneProvider(BaseProvider):
@@ -418,8 +501,10 @@ class MockProvider(BaseProvider):
 
 def build_provider(driver: str, fallback_to_mock: bool = True) -> BaseProvider:
     """Instantiates the requested driver, with graceful degradation to mock."""
-    if driver == "folder" or (driver == "auto" and sys.platform == "darwin"):
+    if driver == "folder":
         return FolderProvider()
+    if driver == "scanimage" or (driver == "auto" and sys.platform == "darwin"):
+        return ScanImageProvider()
     if driver == "mock":
         return MockProvider()
     if driver not in {"auto", "twain", "wia", "sane"}:

@@ -32,7 +32,7 @@ public class PageCategoryController {
         jdbc.queryForList("SELECT id FROM documents WHERE id=? FOR UPDATE", id);
         var document=documents.findById(id).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND,"Document not found"));
         if (document.isArchived()) throw new ResponseStatusException(HttpStatus.CONFLICT,"Archived documents cannot be updated");
-        if ("VERIFIED".equals(document.getReviewState())) throw new ResponseStatusException(HttpStatus.CONFLICT,"Verified documents cannot be updated");
+        if ("VERIFIED".equals(document.getReviewState()) || "PENDING_APPROVAL".equals(document.getReviewState())) throw new ResponseStatusException(HttpStatus.CONFLICT,"Document cannot be updated while approved or pending approval");
         if (document.getJsonPath()==null) throw new ResponseStatusException(HttpStatus.CONFLICT,"Wait for extraction to finish");
         var fields=mapper.readTree(Files.readString(Path.of(document.getJsonPath()))).path("fields");
         if (fields.path("pageReviews").path("value").has(String.valueOf(page)))

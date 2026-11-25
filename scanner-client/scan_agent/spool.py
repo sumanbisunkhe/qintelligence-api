@@ -25,6 +25,8 @@ class CaptureSpool:
             columns = {row[1] for row in db.execute("PRAGMA table_info(captures)")}
             if 'automatic' not in columns:
                 db.execute("ALTER TABLE captures ADD COLUMN automatic INTEGER NOT NULL DEFAULT 0")
+            if 'inbox' not in columns:
+                db.execute("ALTER TABLE captures ADD COLUMN inbox INTEGER NOT NULL DEFAULT 0")
             if 'filename' not in columns:
                 db.execute("ALTER TABLE captures ADD COLUMN filename TEXT")
 
@@ -37,10 +39,10 @@ class CaptureSpool:
         finally:
             connection.close()
 
-    def save(self, data: bytes, mime: str, pages: int, automatic=False, filename=None):
+    def save(self, data: bytes, mime: str, pages: int, automatic=False, filename=None, inbox=False):
         digest = hashlib.sha256(data).hexdigest()
         with self.connection() as db:
-            existing = db.execute("SELECT id FROM captures WHERE sha256=? AND automatic=? AND (state='PENDING' OR automatic=1)", (digest, int(automatic))).fetchone()
+            existing = db.execute("SELECT id FROM captures WHERE sha256=? AND automatic=? AND inbox=? AND (state='PENDING' OR automatic=1 OR inbox=1)", (digest, int(automatic), int(inbox))).fetchone()
             if existing:
                 return existing[0]
             capture_id = str(uuid.uuid4())
@@ -50,18 +52,18 @@ class CaptureSpool:
                 output.write(self.cipher.encrypt(data))
                 output.flush()
                 os.fsync(output.fileno())
-            db.execute("INSERT INTO captures(id,sha256,mime,pages,created_at,automatic,filename) VALUES (?,?,?,?,?,?,?)", (capture_id,digest,mime,pages,time.time(),int(automatic),filename))
+            db.execute("INSERT INTO captures(id,sha256,mime,pages,created_at,automatic,filename,inbox) VALUES (?,?,?,?,?,?,?,?)", (capture_id,digest,mime,pages,time.time(),int(automatic),filename,int(inbox)))
             return capture_id
 
-    def pending(self, automatic=False):
+    def pending(self, automatic=False, inbox=None):
         with self.connection() as db:
             db.row_factory = sqlite3.Row
-            return [dict(row) for row in db.execute("SELECT id,mime,pages,created_at,filename FROM captures WHERE state='PENDING' AND automatic=? ORDER BY created_at LIMIT 100", (int(automatic),))]
+            return [dict(row) for row in db.execute("SELECT id,mime,pages,created_at,filename FROM captures WHERE state='PENDING' AND automatic=? AND (? IS NULL OR inbox=?) ORDER BY created_at LIMIT 100", (int(automatic), inbox, inbox))]
 
-    def read(self, capture_id: str):
+    def read(self, capture_id: str, inbox_only=False):
         capture_id = str(uuid.UUID(capture_id))
         with self.connection() as db:
-            row = db.execute("SELECT sha256,mime,state FROM captures WHERE id=?", (capture_id,)).fetchone()
+            row = db.execute("SELECT sha256,mime,state FROM captures WHERE id=? AND (?=0 OR inbox=1)", (capture_id, int(inbox_only))).fetchone()
         if not row or row[2] != 'PENDING':
             raise KeyError("Pending capture not found")
         data = self.cipher.decrypt((self.root / (capture_id + ".encrypted")).read_bytes())
@@ -69,8 +71,9 @@ class CaptureSpool:
             raise ValueError("Capture integrity check failed")
         return data, row[1]
 
-    def acknowledge(self, capture_id: str):
+    def acknowledge(self, capture_id: str, manual_only=False):
         capture_id = str(uuid.UUID(capture_id))
         with self.connection() as db:
-            db.execute("UPDATE captures SET state='ACKNOWLEDGED' WHERE id=?", (capture_id,))
-        (self.root / (capture_id + ".encrypted")).unlink(missing_ok=True)
+            result = db.execute("UPDATE captures SET state='ACKNOWLEDGED' WHERE id=? AND (?=0 OR automatic=0)", (capture_id, int(manual_only)))
+        if result.rowcount:
+            (self.root / (capture_id + ".encrypted")).unlink(missing_ok=True)

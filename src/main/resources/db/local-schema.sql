@@ -20,6 +20,7 @@ CREATE TABLE IF NOT EXISTS claim_cases (
  created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now(),
  version bigint NOT NULL DEFAULT 0
 );
+
 ALTER TABLE documents ADD COLUMN IF NOT EXISTS original_sha256 varchar(64);
 ALTER TABLE documents ADD COLUMN IF NOT EXISTS machine_json_path varchar(550);
 ALTER TABLE documents ADD COLUMN IF NOT EXISTS review_state varchar(30) NOT NULL DEFAULT 'PENDING_REVIEW';
@@ -133,6 +134,22 @@ CREATE TABLE IF NOT EXISTS app_users (
 
 @@
 ALTER TABLE app_users ADD COLUMN IF NOT EXISTS token_version integer NOT NULL DEFAULT 0;
+ALTER TABLE documents ADD COLUMN IF NOT EXISTS approver_user_id uuid REFERENCES app_users(id);
+ALTER TABLE documents ADD COLUMN IF NOT EXISTS approval_submitted_by varchar(254);
+
+@@
+CREATE TABLE IF NOT EXISTS document_folders (
+ id uuid PRIMARY KEY, name varchar(120) NOT NULL, created_by varchar(254) NOT NULL,
+ created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_document_folders_name ON document_folders(lower(name));
+CREATE TABLE IF NOT EXISTS document_folder_documents (
+ folder_id uuid NOT NULL REFERENCES document_folders(id) ON DELETE CASCADE,
+ document_id uuid NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+ added_by varchar(254) NOT NULL, added_at timestamptz NOT NULL DEFAULT now(),
+ PRIMARY KEY(folder_id,document_id)
+);
+CREATE INDEX IF NOT EXISTS ix_folder_documents_document ON document_folder_documents(document_id);
 
 @@
 CREATE TABLE IF NOT EXISTS categories (
@@ -169,8 +186,8 @@ INSERT INTO app_roles(id,code,name,built_in) VALUES
  ('00000000-0000-0000-0000-000000000002','ROLE_OPERATOR','Operator',true),
  ('00000000-0000-0000-0000-000000000003','ROLE_REVIEWER','Reviewer',true),
  ('00000000-0000-0000-0000-000000000004','ROLE_SUPERVISOR','Supervisor',true),
- ('00000000-0000-0000-0000-000000000005','ROLE_AUDITOR','Auditor',true)
- ON CONFLICT(code) DO NOTHING;
+ ('00000000-0000-0000-0000-000000000005','ROLE_APPROVER','Approver',true)
+ ON CONFLICT DO NOTHING;
 
 @@
 CREATE TABLE IF NOT EXISTS document_custody (
@@ -186,6 +203,23 @@ CREATE TABLE IF NOT EXISTS document_custody_transfers (
  from_reference varchar(100), to_reference varchar(100) NOT NULL,
  note varchar(2000) NOT NULL, actor varchar(250) NOT NULL, created_at timestamptz NOT NULL DEFAULT now(),
  UNIQUE(document_id,version)
+);
+@@
+ALTER TABLE documents ADD COLUMN IF NOT EXISTS forwarded_for_review boolean NOT NULL DEFAULT false;
+@@
+UPDATE documents d SET forwarded_for_review=true
+WHERE d.forwarded_for_review=false AND (d.review_state='FORWARDED_FOR_REVIEW' OR EXISTS (
+    SELECT 1 FROM document_custody_transfers t
+    WHERE t.document_id=d.id AND t.note='Document forwarded for review'
+));
+@@
+CREATE TABLE IF NOT EXISTS document_approval_page_feedback (
+    document_id uuid NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+    page integer NOT NULL CHECK (page > 0),
+    comment varchar(2000) NOT NULL,
+    actor varchar(254) NOT NULL,
+    updated_at timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY(document_id,page)
 );
 @@
 CREATE OR REPLACE TRIGGER document_custody_append_only BEFORE UPDATE OR DELETE ON document_custody_transfers FOR EACH ROW EXECUTE FUNCTION reject_history_mutation();
@@ -256,7 +290,6 @@ INSERT INTO role_permissions(role_id,permission_code) SELECT id,'records.transfe
 INSERT INTO role_permissions(role_id,permission_code) SELECT id,'documents.view' FROM app_roles WHERE code='ROLE_OPERATOR' AND permissions_initialized=false ON CONFLICT DO NOTHING;
 INSERT INTO role_permissions(role_id,permission_code) SELECT id,'documents.capture' FROM app_roles WHERE code='ROLE_OPERATOR' AND permissions_initialized=false ON CONFLICT DO NOTHING;
 INSERT INTO role_permissions(role_id,permission_code) SELECT id,'documents.download' FROM app_roles WHERE code='ROLE_OPERATOR' AND permissions_initialized=false ON CONFLICT DO NOTHING;
-INSERT INTO role_permissions(role_id,permission_code) SELECT id,'documents.audit' FROM app_roles WHERE code='ROLE_OPERATOR' AND permissions_initialized=false ON CONFLICT DO NOTHING;
 INSERT INTO role_permissions(role_id,permission_code) SELECT id,'records.view' FROM app_roles WHERE code='ROLE_OPERATOR' AND permissions_initialized=false ON CONFLICT DO NOTHING;
 INSERT INTO role_permissions(role_id,permission_code) SELECT id,'documents.edit' FROM app_roles WHERE code='ROLE_OPERATOR' AND permissions_initialized=false ON CONFLICT DO NOTHING;
 INSERT INTO role_permissions(role_id,permission_code) SELECT id,'documents.retry' FROM app_roles WHERE code='ROLE_OPERATOR' AND permissions_initialized=false ON CONFLICT DO NOTHING;
@@ -268,12 +301,20 @@ INSERT INTO role_permissions(role_id,permission_code) SELECT id,'documents.audit
 INSERT INTO role_permissions(role_id,permission_code) SELECT id,'records.view' FROM app_roles WHERE code='ROLE_REVIEWER' AND permissions_initialized=false ON CONFLICT DO NOTHING;
 INSERT INTO role_permissions(role_id,permission_code) SELECT id,'documents.review' FROM app_roles WHERE code='ROLE_REVIEWER' AND permissions_initialized=false ON CONFLICT DO NOTHING;
 INSERT INTO role_permissions(role_id,permission_code) SELECT id,'documents.retry' FROM app_roles WHERE code='ROLE_REVIEWER' AND permissions_initialized=false ON CONFLICT DO NOTHING;
-INSERT INTO role_permissions(role_id,permission_code) SELECT id,'documents.view' FROM app_roles WHERE code='ROLE_AUDITOR' AND permissions_initialized=false ON CONFLICT DO NOTHING;
-INSERT INTO role_permissions(role_id,permission_code) SELECT id,'documents.capture' FROM app_roles WHERE code='ROLE_AUDITOR' AND permissions_initialized=false ON CONFLICT DO NOTHING;
-INSERT INTO role_permissions(role_id,permission_code) SELECT id,'documents.download' FROM app_roles WHERE code='ROLE_AUDITOR' AND permissions_initialized=false ON CONFLICT DO NOTHING;
-INSERT INTO role_permissions(role_id,permission_code) SELECT id,'documents.audit' FROM app_roles WHERE code='ROLE_AUDITOR' AND permissions_initialized=false ON CONFLICT DO NOTHING;
-INSERT INTO role_permissions(role_id,permission_code) SELECT id,'records.view' FROM app_roles WHERE code='ROLE_AUDITOR' AND permissions_initialized=false ON CONFLICT DO NOTHING;
-UPDATE app_roles SET permissions_initialized=true WHERE code IN ('ROLE_ADMIN','ROLE_SUPERVISOR','ROLE_OPERATOR','ROLE_REVIEWER','ROLE_AUDITOR');
+INSERT INTO role_permissions(role_id,permission_code) SELECT id,'documents.view' FROM app_roles WHERE code='ROLE_APPROVER' AND permissions_initialized=false ON CONFLICT DO NOTHING;
+INSERT INTO role_permissions(role_id,permission_code) SELECT id,'documents.download' FROM app_roles WHERE code='ROLE_APPROVER' AND permissions_initialized=false ON CONFLICT DO NOTHING;
+INSERT INTO role_permissions(role_id,permission_code) SELECT id,'documents.review' FROM app_roles WHERE code='ROLE_APPROVER' AND permissions_initialized=false ON CONFLICT DO NOTHING;
+UPDATE app_roles SET permissions_initialized=true WHERE code IN ('ROLE_ADMIN','ROLE_SUPERVISOR','ROLE_OPERATOR','ROLE_REVIEWER','ROLE_APPROVER');
+INSERT INTO role_permissions(role_id,permission_code)
+ SELECT approver.id,rp.permission_code FROM app_roles auditor
+ JOIN role_permissions rp ON rp.role_id=auditor.id
+ JOIN app_roles approver ON approver.code='ROLE_APPROVER'
+ WHERE auditor.code='ROLE_AUDITOR' ON CONFLICT DO NOTHING;
+UPDATE app_users SET roles=replace(roles,'ROLE_AUDITOR','ROLE_APPROVER'),token_version=token_version+1 WHERE position('ROLE_AUDITOR' in roles)>0;
+DELETE FROM role_permissions WHERE role_id IN (SELECT id FROM app_roles WHERE code='ROLE_AUDITOR');
+DELETE FROM app_roles WHERE code='ROLE_AUDITOR';
+UPDATE app_users SET email='approver@gmail.com' WHERE email='auditor@gmail.com'
+ AND NOT EXISTS (SELECT 1 FROM app_users WHERE email='approver@gmail.com');
 ALTER TABLE app_roles ADD COLUMN IF NOT EXISTS permission_version bigint NOT NULL DEFAULT 0;
 
 @@
@@ -520,3 +561,15 @@ DELETE FROM app_permissions p WHERE ((p.module_id IN (SELECT id FROM app_modules
 
 UPDATE app_permissions SET description='Edit extracted document text, fields, and page categories in claim details.' WHERE code='documents.edit';
 UPDATE app_permissions SET description='Verify pages and approve or reject claim reviews.' WHERE code='documents.review';
+
+@@
+CREATE TABLE IF NOT EXISTS scan_settings (
+ id integer PRIMARY KEY CHECK (id = 1),
+ mode varchar(10) NOT NULL
+);
+ALTER TABLE scan_settings
+ DROP CONSTRAINT IF EXISTS scan_settings_mode_check,
+ ADD CONSTRAINT scan_settings_mode_check CHECK (mode IN ('AUTOMATIC', 'PROMPTED', 'BOTH', 'DISABLED'));
+INSERT INTO scan_settings(id, mode) VALUES (1, 'AUTOMATIC') ON CONFLICT (id) DO NOTHING;
+ALTER TABLE scanner_uploads ADD COLUMN IF NOT EXISTS prompted_folder_id uuid;
+ALTER TABLE scan_settings ADD COLUMN IF NOT EXISTS pairing_token text;

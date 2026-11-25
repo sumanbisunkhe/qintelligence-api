@@ -28,7 +28,8 @@ public class RecordsController {
         String term="%"+q.strip().toLowerCase(Locale.ROOT)+"%";
         var values=new ArrayList<Object>(List.of(term,term,term,term,term));
         String viewer=com.qpixel.edi.auth.DocumentAccess.viewer();
-        if(viewer!=null) { where+=" AND lower(c.holder)=?"; values.add(viewer); }
+        if(viewer!=null) { where+=" AND (lower(c.holder)=? OR (d.review_state='PENDING_APPROVAL' AND lower(d.approval_submitted_by)=?))"; values.add(viewer); values.add(viewer); }
+        where+=com.qpixel.edi.auth.DocumentAccess.forwardedFilter();
         Object[] args=values.toArray();
         long total=jdbc.queryForObject("SELECT count(*)"+FROM+where,Long.class,args);
         long pages=(total+size-1)/size;

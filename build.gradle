@@ -58,38 +58,54 @@ tasks.named('test') {
 	maxHeapSize = "2g"
 }
 
+abstract class ScannerProcess implements org.gradle.api.services.BuildService<org.gradle.api.services.BuildServiceParameters.None>, AutoCloseable {
+	private Process process
+
+	void start(List<String> command, File directory) {
+		process = new ProcessBuilder(command).directory(directory).inheritIO().start()
+		try {
+			long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(15)
+			while (System.nanoTime() < deadline) {
+				if (!process.isAlive()) {
+					throw new GradleException("Scanner agent exited during startup (code ${process.exitValue()}). Check the Python output above.")
+				}
+				// The launcher exits if it cannot bind and signals readiness from Uvicorn's startup hook.
+				if (new File(directory, '.scanner-ready-' + process.pid()).isFile()) return
+				Thread.sleep(100)
+			}
+			throw new GradleException('Scanner agent did not finish starting within 15 seconds. Check the Python output above.')
+		} finally {
+			new File(directory, '.scanner-ready-' + process.pid()).delete()
+		}
+	}
+
+	@Override
+	void close() {
+		if (process?.isAlive()) {
+			process.destroy()
+			if (!process.waitFor(5, java.util.concurrent.TimeUnit.SECONDS)) process.destroyForcibly()
+		}
+	}
+}
+
+def scannerProcess = gradle.sharedServices.registerIfAbsent('scannerProcess', ScannerProcess) {}
+
 tasks.register('startScanner') {
+	usesService(scannerProcess)
 	doLast {
 		def scannerDir = file('scanner-client')
 		def isWindows = System.getProperty('os.name').toLowerCase().contains('win')
 		def venvPython = isWindows
-				? new File(scannerDir, '.venv/Scripts/python.exe')
-				: new File(scannerDir, '.venv/bin/python')
-
-		def cmd = venvPython.exists()
-				? [venvPython.absolutePath, 'main.py']
-				: (isWindows ? ['python', 'main.py'] : ['python3', 'main.py'])
-
-		logger.lifecycle(">>> Starting EDI Scanner Client on http://localhost:8000...")
-		def process = new ProcessBuilder(cmd)
-				.directory(scannerDir)
-				.inheritIO()
-				.start()
-
-		Runtime.runtime.addShutdownHook(new Thread({
-			if (process.isAlive()) {
-				logger.lifecycle(">>> Stopping EDI Scanner Client...")
-				try {
-					process.descendants().forEach { it.destroyForcibly() }
-				} catch (Throwable ignored) {
-				}
-				process.destroyForcibly()
-			}
-		}))
+			? new File(scannerDir, '.venv/Scripts/python.exe')
+			: new File(scannerDir, '.venv/bin/python')
+		def python = venvPython.exists() ? venvPython.absolutePath : (isWindows ? 'python' : 'python3')
+		logger.lifecycle('Starting EDI Scanner Client…')
+		scannerProcess.get().start([python, 'main.py', '--gradle-managed'], scannerDir)
 	}
 }
 
 tasks.named('bootRun') {
+	usesService(scannerProcess)
 	mustRunAfter 'startScanner'
 }
 

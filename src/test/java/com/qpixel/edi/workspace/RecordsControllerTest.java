@@ -36,14 +36,14 @@ class RecordsControllerTest {
     }
     @Test void listsSearchesAndFiltersDocumentRecordsWithPagination() {
         var jdbc=new JdbcTemplate(new DriverManagerDataSource("jdbc:h2:mem:"+UUID.randomUUID()+";DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE"));
-        jdbc.execute("CREATE TABLE documents(id uuid,document_name varchar,document_type varchar,document_type_raw varchar,status varchar,archived boolean,updated_at timestamp,captured_by varchar)");
+        jdbc.execute("CREATE TABLE documents(id uuid,document_name varchar,document_type varchar,document_type_raw varchar,status varchar,archived boolean,updated_at timestamp,captured_by varchar,review_state varchar,approval_submitted_by varchar)");
         jdbc.execute("CREATE TABLE document_custody(document_id uuid,holder varchar,location varchar,reference varchar,version bigint,updated_at timestamp)");
         var assigned=UUID.randomUUID();
-        for(var id:List.of(assigned,UUID.randomUUID())) jdbc.update("INSERT INTO documents VALUES (?, 'Claim file','MISCELLANEOUS','Supporting','COMPLETED',false,CURRENT_TIMESTAMP,NULL)",id);
-        jdbc.update("INSERT INTO documents VALUES (?, 'Archived','MISCELLANEOUS','Supporting','COMPLETED',true,CURRENT_TIMESTAMP,NULL)",UUID.randomUUID());
+        for(var id:List.of(assigned,UUID.randomUUID())) jdbc.update("INSERT INTO documents(id,document_name,document_type,document_type_raw,status,archived,updated_at,captured_by) VALUES (?, 'Claim file','MISCELLANEOUS','Supporting','COMPLETED',false,CURRENT_TIMESTAMP,NULL)",id);
+        jdbc.update("INSERT INTO documents(id,document_name,document_type,document_type_raw,status,archived,updated_at,captured_by) VALUES (?, 'Archived','MISCELLANEOUS','Supporting','COMPLETED',true,CURRENT_TIMESTAMP,NULL)",UUID.randomUUID());
         jdbc.update("INSERT INTO document_custody VALUES (?,'Alice','Cabinet A','REF-1',1,CURRENT_TIMESTAMP)",assigned);
         var scanned=UUID.randomUUID();
-        jdbc.update("INSERT INTO documents VALUES (?, 'Scanned claim','MISCELLANEOUS','Supporting','COMPLETED',false,CURRENT_TIMESTAMP,'scanner-user@example.test')",scanned);
+        jdbc.update("INSERT INTO documents(id,document_name,document_type,document_type_raw,status,archived,updated_at,captured_by) VALUES (?, 'Scanned claim','MISCELLANEOUS','Supporting','COMPLETED',false,CURRENT_TIMESTAMP,'scanner-user@example.test')",scanned);
         var controller=new RecordsController(jdbc,mock(AuditService.class));
         assertEquals(3L,controller.list("","all",0,1).get("totalPages"));
         assertEquals(1,((List<?>)controller.list("","all",1,1).get("content")).size());

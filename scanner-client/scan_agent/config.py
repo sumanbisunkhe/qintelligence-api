@@ -6,6 +6,7 @@ the environment makes the agent easy to package and to tune per workstation.
 """
 
 import os
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -43,13 +44,14 @@ class Config:
     host: str = os.getenv("SCANNER_HOST", "127.0.0.1")
     spool_dir: str = os.getenv("SCANNER_SPOOL_DIR", str(Path.home() / ".qscan" / "captures"))
     token: str = os.getenv("SCANNER_TOKEN", "")
+    button_assign_case: bool = _env_bool("SCANNER_BUTTON_ASSIGN_CASE", sys.platform == "darwin" and os.getenv("SCANNER_DRIVER") == "folder")
     button_auto_upload: bool = _env_bool("SCANNER_BUTTON_AUTO_UPLOAD", False)
     button_upload_url: str = os.getenv("SCANNER_BUTTON_UPLOAD_URL", "http://localhost:8080/api/v1/scanner/documents")
     button_upload_token: str = os.getenv("SCANNER_UPLOAD_TOKEN", "")
     edi_bearer_token: str = os.getenv("EDI_BEARER_TOKEN", "")
     port: int = _env_int("SCANNER_PORT", 8000)
 
-    # Driver selection: "auto" | "twain" | "wia" | "sane" | "mock".
+    # Driver selection: "auto" | "twain" | "wia" | "sane" | "scanimage" | "folder" | "mock".
     #   twain -> Windows TWAIN (pytwain, requires a TWAIN driver + scanner)
     #   wia   -> Windows Image Acquisition (comtypes, uses the WIA driver)
     #   sane  -> Linux SANE (python-sane, requires sane-utils installed)

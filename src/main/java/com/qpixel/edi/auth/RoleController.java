@@ -17,7 +17,7 @@ public class RoleController {
         @NotBlank @Size(max=100) String name,@NotNull @Size(max=2000) String description,@NotNull Boolean isActive) {}
     private final JdbcTemplate jdbc;private final AuditService audit;
     public RoleController(JdbcTemplate jdbc,AuditService audit) {this.jdbc=jdbc;this.audit=audit;}
-    @GetMapping public List<Map<String,Object>> list() {return jdbc.queryForList("SELECT * FROM app_roles ORDER BY CASE code WHEN 'ROLE_ADMIN' THEN 0 WHEN 'ROLE_SUPERVISOR' THEN 1 WHEN 'ROLE_OPERATOR' THEN 2 WHEN 'ROLE_REVIEWER' THEN 3 WHEN 'ROLE_AUDITOR' THEN 4 ELSE 5 END,lower(name),code,id");}
+    @GetMapping public List<Map<String,Object>> list() {return jdbc.queryForList("SELECT * FROM app_roles ORDER BY CASE code WHEN 'ROLE_ADMIN' THEN 0 WHEN 'ROLE_SUPERVISOR' THEN 1 WHEN 'ROLE_OPERATOR' THEN 2 WHEN 'ROLE_REVIEWER' THEN 3 WHEN 'ROLE_APPROVER' THEN 4 ELSE 5 END,lower(name),code,id");}
     @GetMapping("/{id}") public Map<String,Object> get(@PathVariable UUID id) {
         var rows=jdbc.queryForList("SELECT * FROM app_roles WHERE id=?",id);
         if(rows.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND,"Role not found");return rows.get(0);

@@ -10,7 +10,7 @@ class SeedAccountsTest {
         var accounts = mock(AccountService.class);
         when(accounts.find(anyString())).thenReturn(Optional.empty());
         new SeedAccounts(accounts).run(null);
-        for (String role : List.of("OPERATOR", "REVIEWER", "SUPERVISOR", "AUDITOR", "ADMIN")) {
+        for (String role : List.of("OPERATOR", "REVIEWER", "SUPERVISOR", "APPROVER", "ADMIN")) {
             verify(accounts).create(role.toLowerCase(java.util.Locale.ROOT) + "@gmail.com",
                     "password1234567", List.of("ROLE_" + role));
         }

@@ -34,7 +34,7 @@ Returns `accessToken`, `tokenType: Bearer`, `expiresIn` (86400 seconds by defaul
 {"email":"operator@example.com","password":"a strong new password","roles":["ROLE_OPERATOR"]}
 ```
 
-Allowed roles: `ROLE_ADMIN`, `ROLE_OPERATOR`, `ROLE_REVIEWER`, `ROLE_SUPERVISOR`, `ROLE_AUDITOR`. New-account responses never include password hashes.
+Allowed roles: `ROLE_ADMIN`, `ROLE_OPERATOR`, `ROLE_REVIEWER`, `ROLE_SUPERVISOR`, `ROLE_APPROVER`. New-account responses never include password hashes.
 
 `POST /api/v1/auth/logout` clears the browser media cookie. The browser deletes its access token. An already copied JWT remains valid until its 24-hour expiry; Account updates and disabling or deleting users invalidate their tokens; logout clears the browser session. Refresh tokens are not implemented.
 
@@ -70,4 +70,4 @@ Category management uses `GET/POST /api/v1/categories` and `GET/PUT/DELETE /api/
 
 ### Startup role accounts
 
-On startup, missing accounts are created for `operator@gmail.com`, `reviewer@gmail.com`, `supervisor@gmail.com`, `auditor@gmail.com`, and `admin@gmail.com`. Each receives only its corresponding role and the initial password `password1234567`. Existing accounts are preserved, including their passwords, assigned roles, and enabled status. Emails are normalized to lowercase. Change these shared initial passwords before exposing the application publicly.
+On startup, missing accounts are created for `operator@gmail.com`, `reviewer@gmail.com`, `supervisor@gmail.com`, `approver@gmail.com`, and `admin@gmail.com`. Each receives only its corresponding role and the initial password `password1234567`. Existing accounts are preserved, including their passwords, assigned roles, and enabled status. Emails are normalized to lowercase. Change these shared initial passwords before exposing the application publicly.

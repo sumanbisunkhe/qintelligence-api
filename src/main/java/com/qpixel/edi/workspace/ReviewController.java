@@ -14,14 +14,21 @@ public class ReviewController {
     public ReviewController(ReviewService reviews,JdbcTemplate jdbc,tools.jackson.databind.ObjectMapper mapper,com.qpixel.edi.auth.PermissionService permissions){this.permissions=permissions;this.reviews=reviews;this.jdbc=jdbc;this.mapper=mapper;}
     public record Review(@Min(0) long expectedVersion,@NotBlank String decision,@Size(max=2000) String reason,@NotNull ClaimFormData data) {}
     @PutMapping("/review") public Document save(@PathVariable UUID id,@Valid @RequestBody Review input,org.springframework.security.core.Authentication auth) throws IOException {
-        require(auth,"documents.edit");
+        if(!"REJECTED".equals(reviews.reviewState(id))) require(auth,"documents.edit");
         if(!"DRAFT".equals(input.decision())) require(auth,"documents.review");
+        if("PENDING_APPROVAL".equals(reviews.reviewState(id))) throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.CONFLICT,"Document is locked while pending approval");
         return reviews.save(id,input.expectedVersion(),input.decision(),input.reason(),input.data());
     }
     public record PageReview(@Min(0) long expectedVersion,boolean approved,Map<String,Object> page) {}
     @PutMapping("/pages/{page}/review") public Document savePage(@PathVariable UUID id,@PathVariable int page,@Valid @RequestBody PageReview input,org.springframework.security.core.Authentication auth) throws IOException {
-        require(auth,input.approved() ? "documents.review" : "documents.edit");
-        if(input.page()!=null) require(auth,"documents.edit");
+        if(input.approved()) {
+            if(auth.getAuthorities().stream().anyMatch(role -> "ROLE_OPERATOR".equals(role.getAuthority())))
+                throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.FORBIDDEN,"Operators cannot mark pages as reviewed");
+            require(auth,"documents.review");
+        }
+        String state = reviews.reviewState(id);
+        if(!"REJECTED".equals(state) && (!input.approved() || input.page()!=null)) require(auth,"documents.edit");
+        if("PENDING_APPROVAL".equals(state)) throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.CONFLICT,"Document is locked while pending approval");
         return reviews.savePage(id,page,input.expectedVersion(),input.approved(),input.page());
     }
     private void require(org.springframework.security.core.Authentication auth,String permission) {

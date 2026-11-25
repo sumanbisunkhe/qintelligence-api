@@ -17,7 +17,7 @@ public class SeedAccounts implements ApplicationRunner {
 
     @Override
     public void run(ApplicationArguments args) {
-        for (String role : List.of("OPERATOR", "REVIEWER", "SUPERVISOR", "AUDITOR", "ADMIN")) {
+        for (String role : List.of("OPERATOR", "REVIEWER", "SUPERVISOR", "APPROVER", "ADMIN")) {
             String email = role.toLowerCase(java.util.Locale.ROOT) + "@gmail.com";
             if (accounts.find(email).isEmpty()) {
                 accounts.create(email, "password1234567", List.of("ROLE_" + role));

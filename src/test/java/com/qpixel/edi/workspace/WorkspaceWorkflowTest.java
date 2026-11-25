@@ -87,7 +87,7 @@ class WorkspaceWorkflowTest {
     @Test void anonymousReadsRequireAuthentication() throws Exception {
         mvc.perform(get("/api/v1/documents")).andExpect(status().isUnauthorized());
     }
-    @Test @WithMockUser(roles="AUDITOR") void auditorCannotUploadOrCreateClaim() throws Exception {
+    @Test @WithMockUser(roles="APPROVER") void approverCannotUploadOrCreateClaim() throws Exception {
         mvc.perform(post("/api/v1/captures").with(csrf()).contentType("application/json").content("{}" )).andExpect(status().isForbidden());
     }
     @Test @WithMockUser(roles="OPERATOR") void mutationsRequireCsrf() throws Exception {

@@ -14,7 +14,9 @@ public class UserController {
                          @NotEmpty List<String> roles,@NotNull Boolean enabled) {}
     private final AccountService accounts;
     private final AuditService audit;
-    public UserController(AccountService accounts,AuditService audit) { this.accounts=accounts;this.audit=audit; }
+    private final org.springframework.jdbc.core.JdbcTemplate jdbc;
+    public UserController(AccountService accounts,AuditService audit,org.springframework.jdbc.core.JdbcTemplate jdbc) { this.accounts=accounts;this.audit=audit;this.jdbc=jdbc; }
+    private boolean jdbcApproverActive(UUID id) { return jdbc.queryForObject("SELECT count(*) FROM app_users u JOIN app_roles r ON position(',' || r.code || ',' in ',' || replace(u.roles,' ','') || ',')>0 WHERE u.id=? AND u.enabled=true AND r.code='ROLE_APPROVER' AND r.is_active=true",Long.class,id)>0; }
     private User view(AccountService.Account account) { return new User(account.id(),account.email(),account.roles(),account.enabled()); }
     @GetMapping public List<User> list(@RequestParam(defaultValue="") @Size(max=254) String q,
                                       @RequestParam(defaultValue="0") @Min(0) int page) {
@@ -26,6 +28,18 @@ public class UserController {
             @RequestParam(required=false) String role,@RequestParam(required=false) Boolean enabled) {
         var result=accounts.search(q,page,size,role,enabled);
         return new UserPage(result.content().stream().map(this::view).toList(),result.totalElements(),result.totalPages(),page,size);
+    }
+    @GetMapping("/reviewers") public List<Map<String,Object>> reviewers() {
+        return jdbc.queryForList("""
+                SELECT u.id,u.email FROM app_users u
+                JOIN app_roles r ON position(',' || r.code || ',' in ',' || replace(u.roles,' ','') || ',')>0
+                WHERE u.enabled=true AND r.code='ROLE_REVIEWER' AND r.is_active=true
+                ORDER BY lower(u.email)
+                """);
+    }
+    @GetMapping("/approvers") public List<User> approvers() {
+        return accounts.search("",0,100,"ROLE_APPROVER",true).content().stream()
+                .filter(user -> jdbcApproverActive(user.id())).map(this::view).toList();
     }
     @GetMapping("/{id}") public User get(@PathVariable UUID id) { return view(accounts.get(id)); }
     @org.springframework.transaction.annotation.Transactional

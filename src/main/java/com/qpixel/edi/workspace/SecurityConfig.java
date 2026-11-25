@@ -31,7 +31,7 @@ public class SecurityConfig {
         var configuration = new CorsConfiguration();
         configuration.setAllowedOrigins(List.of(frontendOrigin.split("\\s*,\\s*")));
         configuration.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
-        configuration.setAllowedHeaders(List.of("Authorization", "Content-Type", "Accept", "Origin", "ngrok-skip-browser-warning"));
+        configuration.setAllowedHeaders(List.of("Authorization", "Content-Type", "Accept", "Origin", "ngrok-skip-browser-warning", "Idempotency-Key"));
         configuration.setAllowCredentials(true);
 
         var source = new UrlBasedCorsConfigurationSource();
@@ -74,6 +74,16 @@ public class SecurityConfig {
                 .requestMatchers("/api/v1/auth/users", "/api/v1/users", "/api/v1/users/**")
                     .access((auth,context) -> new org.springframework.security.authorization.AuthorizationDecision(permissions.allowed(auth.get(),context.getRequest().getMethod(),context.getRequest().getServletPath())))
                 .requestMatchers("/api/v1/modules", "/api/v1/modules/**", "/api/v1/permissions", "/api/v1/permissions/**", "/api/v1/roles", "/api/v1/roles/**", "/api/v1/categories", "/api/v1/categories/**", "/api/v1/document-types", "/api/v1/document-types/**").access((auth,context) -> new org.springframework.security.authorization.AuthorizationDecision(permissions.allowed(auth.get(),context.getRequest().getMethod(),context.getRequest().getServletPath())))
+                .requestMatchers(org.springframework.http.HttpMethod.POST, "/api/v1/scanner-pairing/credential")
+                    .access((auth,context) -> new org.springframework.security.authorization.AuthorizationDecision(
+                        permissions.has(auth.get(),"documents.capture") && permissions.has(auth.get(),"documents.edit")))
+                .requestMatchers("/api/v1/scanner-pairing", "/api/v1/scanner-pairing/**").hasRole("ADMIN")
+                .requestMatchers(org.springframework.http.HttpMethod.PUT, "/api/v1/scan-settings").hasRole("ADMIN")
+                .requestMatchers(org.springframework.http.HttpMethod.POST, "/api/v1/file-folders/*/scans")
+                    .access((auth,context) -> new org.springframework.security.authorization.AuthorizationDecision(
+                        permissions.has(auth.get(),"documents.capture") && permissions.has(auth.get(),"documents.edit")))
+                .requestMatchers("/api/v1/file-folders", "/api/v1/file-folders/**")
+                    .access((auth,context) -> new org.springframework.security.authorization.AuthorizationDecision(permissions.allowed(auth.get(),context.getRequest().getMethod(),context.getRequest().getServletPath())))
                 .requestMatchers("/api/v1/documents", "/api/v1/documents/**", "/api/v1/captures", "/api/v1/captures/**", "/api/v1/records", "/api/v1/records/**")
                     .access((auth,context) -> new org.springframework.security.authorization.AuthorizationDecision(permissions.allowed(auth.get(),context.getRequest().getMethod(),context.getRequest().getServletPath())))
                 .anyRequest().authenticated())

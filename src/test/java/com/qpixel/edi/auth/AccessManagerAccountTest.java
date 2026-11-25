@@ -16,10 +16,10 @@ class AccessManagerAccountTest {
         jdbc.execute("CREATE TABLE app_users(id uuid PRIMARY KEY,email varchar,roles varchar,password_hash varchar,enabled boolean,token_version int)");
         var role=UUID.randomUUID();var alternateRole=UUID.randomUUID();var user=UUID.randomUUID();var alternateUser=UUID.randomUUID();
         jdbc.update("INSERT INTO app_roles VALUES (?,'ROLE_MANAGER',true)",role);
-        jdbc.update("INSERT INTO app_roles VALUES (?,'ROLE_AUDITOR',true)",alternateRole);
+        jdbc.update("INSERT INTO app_roles VALUES (?,'ROLE_APPROVER',true)",alternateRole);
         jdbc.update("INSERT INTO role_permissions VALUES (?,'permissions.assign')",role);
         jdbc.update("INSERT INTO app_users VALUES (?,'manager@example.com','ROLE_MANAGER','hash',true,0)",user);
-        jdbc.update("INSERT INTO app_users VALUES (?,'auditor@example.com','ROLE_AUDITOR','hash',true,0)",alternateUser);
+        jdbc.update("INSERT INTO app_users VALUES (?,'approver@example.com','ROLE_APPROVER','hash',true,0)",alternateUser);
         var encoder=new PasswordEncoder() { public String encode(CharSequence value) {return value.toString();} public boolean matches(CharSequence raw,String encoded) {return raw.toString().equals(encoded);} };
         var service=new AccountService(jdbc,encoder);
         assertThrows(ResponseStatusException.class,()->service.delete(user));

@@ -26,6 +26,7 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 import tools.jackson.databind.ObjectMapper;
+import com.qpixel.edi.service.DocumentPageCounts;
 
 import java.io.IOException;
 import java.net.URI;
@@ -34,6 +35,7 @@ import java.nio.file.Path;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
@@ -141,6 +143,8 @@ public class DocumentController {
             throw new org.springframework.web.server.ResponseStatusException(HttpStatus.BAD_REQUEST, "Document name contains invalid characters");
         }
         var document = existing.get();
+        if ("PENDING_APPROVAL".equals(document.getReviewState()) || "VERIFIED".equals(document.getReviewState()))
+            throw new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT, "Document cannot be renamed while pending or approved");
         document.setDocumentName(name);
         documentRepository.save(document);
         audit.record("DOCUMENT_RENAMED", id, Map.of("documentName", name));
@@ -194,8 +198,16 @@ public class DocumentController {
         String claimFilter = blankToNull(claimId);
         String fieldName = blankToNull(field);
         Boolean archivedFilter = archived;
+        UUID approverId = null;
+        String viewer = com.qpixel.edi.auth.DocumentAccess.viewer();
+        if (viewer != null && !viewer.isBlank()) {
+            var ids = jdbc.query("SELECT id FROM app_users WHERE lower(email)=? AND enabled=true", (rs,n) -> rs.getObject("id", UUID.class), viewer.toLowerCase(Locale.ROOT));
+            if (!ids.isEmpty()) approverId = ids.get(0);
+        }
         Page<Document> result = documentRepository.searchDocuments(
-                com.qpixel.edi.auth.DocumentAccess.viewer(),
+                viewer,
+                com.qpixel.edi.auth.DocumentAccess.restrictForwarded(),
+                approverId,
                 parsedStatus,
                 parsedType,
                 claimFilter,
@@ -204,12 +216,9 @@ public class DocumentController {
                 archivedFilter,
                 PageRequest.of(safePage, size, sort));
         for (var document : result.getContent()) {
-            if (document.getPageCount() != null && document.getPageCount() > 0 || document.getJsonPath() == null) continue;
-            try {
-                var pages = objectMapper.readTree(Files.readString(Path.of(document.getJsonPath())))
-                        .path("fields").path("layout").path("value").path("pages");
-                if (pages.isArray() && !pages.isEmpty()) document.setPageCount(pages.size());
-            } catch (IOException | RuntimeException ignored) { /* Unknown counts stay unavailable. */ }
+            var counts = DocumentPageCounts.read(objectMapper, document.getJsonPath(), document.getPageCount());
+            document.setPageCount(counts.pages());
+            document.setPagesToReview(counts.toReview());
         }
         PageResponse<Document> body = new PageResponse<>(
                 result.getContent(), page, size, result.getTotalElements(),
@@ -500,6 +509,12 @@ public class DocumentController {
                         "confidence", 1, "heading", "Manually selected", "needsReview", false)));
                 }
             }
+        }
+        var approvalFeedback = jdbc.queryForList("SELECT page,comment,actor,updated_at FROM document_approval_page_feedback WHERE document_id=? ORDER BY page", id);
+        if (!approvalFeedback.isEmpty()) {
+            var feedback = new LinkedHashMap<String,Object>();
+            for (var item : approvalFeedback) feedback.put(item.get("page").toString(), Map.of("comment", item.get("comment"), "actor", item.get("actor"), "updatedAt", item.get("updated_at").toString()));
+            ((tools.jackson.databind.node.ObjectNode) root.path("fields")).set("approvalPageFeedback", objectMapper.valueToTree(Map.of("value", feedback, "confidence", 1)));
         }
         return ResponseEntity.ok(objectMapper.writeValueAsString(root));
     }

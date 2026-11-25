@@ -41,7 +41,7 @@ class CaptureSelectionTest {
     }
     @Test void searchesOpenCapturesOfAnyTypeAndExcludesFinalizedAndArchived() {
         var jdbc=new JdbcTemplate(new org.springframework.jdbc.datasource.DriverManagerDataSource("jdbc:h2:mem:"+UUID.randomUUID()+";DB_CLOSE_DELAY=-1"));
-        jdbc.execute("CREATE TABLE documents(id uuid,document_name varchar,document_type_raw varchar,claim_id varchar,updated_at timestamp with time zone,capture_state varchar,archived boolean)");
+        jdbc.execute("CREATE TABLE documents(id uuid,document_name varchar,document_type_raw varchar,claim_id varchar,updated_at timestamp with time zone,capture_state varchar,archived boolean,forwarded_for_review boolean DEFAULT false)");
         jdbc.execute("CREATE TABLE document_custody(document_id uuid,holder varchar)");
         jdbc.execute("CREATE TABLE audit_events(resource_id varchar,action varchar,actor varchar)");
         jdbc.execute("CREATE TABLE claim_cases(id varchar,claim_number varchar,claimant_name varchar)");

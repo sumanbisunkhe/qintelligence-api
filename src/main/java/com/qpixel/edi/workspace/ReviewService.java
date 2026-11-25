@@ -22,6 +22,9 @@ public class ReviewService {
     public ReviewService(JdbcTemplate jdbc,DocumentRepository documents,StorageService storage,DocumentFieldIndexingService index,ObjectMapper mapper,AuditService audit) {
         this.jdbc=jdbc;this.documents=documents;this.storage=storage;this.index=index;this.mapper=mapper;this.audit=audit;
     }
+    public String reviewState(UUID id) {
+        return documents.findById(id).orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND,"Document not found")).getReviewState();
+    }
     @Transactional
     public Document save(UUID id,long expectedVersion,String decision,String reason,ClaimFormData result) throws IOException {
         return saveInternal(id,expectedVersion,decision,reason,result,false);
@@ -60,16 +63,14 @@ public class ReviewService {
             texts.add(String.join("\n\n",text));
         }
         current.getFields().put("reviewedText",field(String.join("\n[PAGE_BREAK]\n",texts)));
-        boolean complete=pages.size()>0;
-        for(var item:pages) complete &= marks.containsKey(String.valueOf(item.path("page").asInt()));
-        return saveInternal(id,expectedVersion,complete ? "VERIFIED" : "DRAFT","Page "+page+(approved ? " reviewed" : " corrections saved"),current,true);
+        return saveInternal(id,expectedVersion,"DRAFT","Page "+page+(approved ? " reviewed" : " corrections saved"),current,true);
     }
     private static FieldData field(Object value) { var field=new FieldData(); field.setValue(value); field.setConfidence(1); return field; }
     private Document saveInternal(UUID id,long expectedVersion,String decision,String reason,ClaimFormData result,boolean pageReview) throws IOException {
         if(!Set.of("DRAFT","VERIFIED","REJECTED").contains(decision)) throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Invalid review decision");
         jdbc.queryForList("SELECT id FROM documents WHERE id=? FOR UPDATE",id);
         var doc=documents.findById(id).orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND,"Document not found"));
-        if(doc.isArchived() || "VERIFIED".equals(doc.getReviewState())) throw new ResponseStatusException(HttpStatus.CONFLICT,"Record is archived or already verified");
+        if(doc.isArchived() || "VERIFIED".equals(doc.getReviewState()) || "PENDING_APPROVAL".equals(doc.getReviewState())) throw new ResponseStatusException(HttpStatus.CONFLICT,"Record is archived or awaiting approval");
         if(doc.getReviewVersion()!=expectedVersion) throw new ResponseStatusException(HttpStatus.CONFLICT,"Another reviewer changed this document; reload before saving");
         if(doc.getStatus()!=DocumentStatus.REVIEW_REQUIRED && doc.getStatus()!=DocumentStatus.COMPLETED)
             throw new ResponseStatusException(HttpStatus.CONFLICT,"Processing must finish before review");
@@ -87,13 +88,7 @@ public class ReviewService {
             result.getFields().remove("pageReviews");
             if(marks!=null && !layoutChanged) result.getFields().put("pageReviews",marks);
         }
-        if("VERIFIED".equals(decision) && original.getFields().containsKey("layout")) {
-            var pages=mapper.valueToTree(original.getFields().get("layout").getValue()).path("pages");
-            var reviews=result.getFields().get("pageReviews");
-            var marks=reviews==null ? Map.of() : reviews.getValue();
-            for(var page:pages) if(!(marks instanceof Map<?,?> map) || !map.containsKey(String.valueOf(page.path("page").asInt())))
-                throw new ResponseStatusException(HttpStatus.CONFLICT,"Review every page in Layout before approving the document");
-        }
+        if("VERIFIED".equals(decision)) throw new ResponseStatusException(HttpStatus.CONFLICT,"Documents must be forwarded for approval before approval");
 
         // Evidence and verbatim OCR remain machine-owned. Corrections belong to reviewed fields.
         for(String key:List.of("rawText","layout","layoutText")) {
@@ -102,10 +97,8 @@ public class ReviewService {
         for(var entry:result.getFields().entrySet()) {
             if(entry.getKey().length()>300 || entry.getValue()==null) throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Invalid field");
         }
-        if("VERIFIED".equals(decision)) for(var entry:result.getFields().entrySet())
-            if(!Set.of("rawText","layout","layoutText").contains(entry.getKey())) entry.getValue().setNeedsReview(false);
         result.setDocumentId(id.toString());result.setDocumentType(doc.getDocumentType().toValue());
-        result.setStatus("VERIFIED".equals(decision) ? "COMPLETED" : "REVIEW_REQUIRED");result.setProcessedAt(OffsetDateTime.now());
+        result.setStatus("REVIEW_REQUIRED");result.setProcessedAt(OffsetDateTime.now());
         validateDepth(result.getFields(),0);
         String json=mapper.writeValueAsString(result);
         if(json.length()>20_000_000) throw new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE,"Review payload exceeds limit");
@@ -116,8 +109,8 @@ public class ReviewService {
         jdbc.update("INSERT INTO review_versions(id,document_id,version,decision,actor,reason,machine_json,reviewed_json,sha256) VALUES (?,?,?,?,?,?,?,?,?)",
             UUID.randomUUID(),id,next,decision,audit.actor(),reason,machine,json,hash);
         Path path=storage.saveCompletedJson(id,json);
-        doc.setCompletedPath(path.toString());doc.setJsonPath(path.toString());doc.setReviewVersion(next);doc.setReviewState(decision);
-        doc.setStatus(DocumentStatus.fromValue(result.getStatus()));documents.saveAndFlush(doc);index.indexDocument(id,result);
+        doc.setJsonPath(path.toString());doc.setReviewVersion(next);doc.setReviewState("REJECTED".equals(decision) ? "DRAFT" : decision);
+        doc.setStatus(DocumentStatus.REVIEW_REQUIRED);documents.saveAndFlush(doc);index.indexDocument(id,result);
         audit.record("REVIEW_"+decision,id,Map.of("version",next,"sha256",hash));return doc;
     }
     private void validateDepth(Object value,int depth) {

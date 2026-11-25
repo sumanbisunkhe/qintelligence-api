@@ -88,10 +88,19 @@ public class Document {
     private String machineJsonPath;
     @Column(name = "review_state", length = 30)
     private String reviewState = "PENDING_REVIEW";
+    @Column(name = "forwarded_for_review", nullable = false)
+    private boolean forwardedForReview;
     @Column(name = "review_version")
     private long reviewVersion;
+    @Column(name = "approver_user_id")
+    private UUID approverUserId;
+    @Column(name = "approval_submitted_by", length = 254)
+    private String approvalSubmittedBy;
     @Column(name = "page_count")
     private Integer pageCount;
+
+    @jakarta.persistence.Transient
+    private Integer pagesToReview;
     @Column(name = "archived", nullable = false)
     private boolean archived;
     @Column(name = "legal_hold", nullable = false)

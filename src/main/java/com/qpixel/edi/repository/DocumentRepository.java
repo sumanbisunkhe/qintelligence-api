@@ -25,7 +25,9 @@ public interface DocumentRepository extends JpaRepository<Document, UUID> {
     @Query("""
             SELECT d FROM Document d
             WHERE (:archived IS NULL OR d.archived = :archived)
-              AND (:viewer IS NULL OR EXISTS (SELECT 1 FROM DocumentCustody custody WHERE custody.documentId=d.id AND LOWER(custody.holder)=:viewer))
+              AND (:restrictForwarded = false OR d.forwardedForReview = false)
+              AND (:viewer IS NULL OR EXISTS (SELECT 1 FROM DocumentCustody custody WHERE custody.documentId=d.id AND LOWER(custody.holder)=:viewer)
+                   OR (d.reviewState = 'PENDING_APPROVAL' AND (d.approverUserId = :approverId OR LOWER(d.approvalSubmittedBy) = :viewer)))
               AND (:status IS NULL OR d.status = :status)
               AND (:documentType IS NULL OR LOWER(d.documentTypeRaw) = LOWER(CAST(:documentType AS string))
                    OR (d.documentTypeRaw IS NULL AND LOWER(CAST(d.documentType AS string)) = LOWER(CAST(:documentType AS string))))
@@ -47,6 +49,8 @@ public interface DocumentRepository extends JpaRepository<Document, UUID> {
                                          AND LOWER(df.fieldValue) LIKE :q))))
             """)
     Page<Document> searchDocuments(@Param("viewer") String viewer,
+                                    @Param("restrictForwarded") boolean restrictForwarded,
+                                    @Param("approverId") UUID approverId,
                                     @Param("status") DocumentStatus status,
                                     @Param("documentType") String documentType,
                                     @Param("claimId") String claimId,

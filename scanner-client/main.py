@@ -20,11 +20,18 @@ Spring Boot backend (POST /api/v1/documents), so the whole pipeline is:
 from __future__ import annotations
 
 import asyncio
+import base64
+import hashlib
+import hmac
+import time
 import logging
 from contextlib import asynccontextmanager
 import httpx
 import uuid
 import secrets
+import sys
+import os
+from pathlib import Path
 import threading
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
@@ -38,6 +45,7 @@ from PIL import Image
 
 from scan_agent import __version__
 from scan_agent.spool import CaptureSpool
+from scan_agent.assisted import assisted_routes
 from scan_agent.config import ENV_FILE, Config
 from scan_agent.edi_uploader import upload_to_edi
 from scan_agent.imaging import MIME, encode_pages, page_base64, to_base64
@@ -105,11 +113,21 @@ async def button_upload_worker():
 @asynccontextmanager
 async def lifespan(app):
     task = None
+    watcher = None
     if config.button_auto_upload:
         task = asyncio.create_task(button_upload_worker())
+    watch_directory = os.getenv("SCANNER_WATCH_DIR") or os.getenv("CC4_WATCH_DIR")
+    if config.button_assign_case and watch_directory and Path(watch_directory).expanduser().is_dir():
+        watcher = await asyncio.create_subprocess_exec(
+            sys.executable, str(Path(__file__).with_name("cc4_watcher.py")),
+            env={**os.environ, "SCANNER_AGENT_URL": f"http://127.0.0.1:{config.port}"},
+        )
     try:
         yield
     finally:
+        if watcher and watcher.returncode is None:
+            watcher.terminate()
+            await watcher.wait()
         if task:
             task.cancel()
             try:
@@ -134,15 +152,42 @@ app.add_middleware(
 )
 
 
+def accepts_scan_credential(request: Request, token: str) -> bool:
+    if request.method == "POST" and request.url.path in {"/scan", "/arm"}:
+        action = "scan"
+    elif request.method == "GET" and (request.url.path == "/scan-inbox" or request.url.path.startswith("/scan-inbox/")):
+        action = "inbox"
+    elif request.method == "DELETE" and request.url.path.startswith("/pending/"):
+        action = "ack:" + request.url.path.removeprefix("/pending/")
+    else:
+        return False
+    parts = token.split(".")
+    if len(parts) != 5 or parts[0] != "v1" or parts[2] != action:
+        return False
+    try:
+        remaining = int(parts[1]) - int(time.time())
+    except ValueError:
+        return False
+    if remaining < 0 or remaining > 60:
+        return False
+    payload = ".".join(parts[:4]).encode()
+    digest = hmac.new(config.token.encode(), payload, hashlib.sha256).digest()
+    expected = base64.urlsafe_b64encode(digest).rstrip(b"=")
+    return hmac.compare_digest(parts[4].encode(), expected)
+
+
 @app.middleware("http")
 async def authorize_agent(request: Request, call_next):
     origin = request.headers.get("origin")
     if origin and origin not in config.cors_origins:
         return JSONResponse(status_code=403, content={"message": "Origin is not trusted"})
-    if request.method != "OPTIONS" and request.url.path != "/health":
+    session_read = request.method == "GET" and request.url.path.startswith("/arm/")
+    if request.method != "OPTIONS" and request.url.path != "/health" and not session_read:
         token = request.headers.get("x-scanner-token", "")
-        if not secrets.compare_digest(token, config.token):
-            return JSONResponse(status_code=401, content={"message": "Scanner pairing required"})
+        if not secrets.compare_digest(token.encode(), config.token.encode()):
+            if not accepts_scan_credential(request, token):
+                return JSONResponse(status_code=401, content={"message": "Scanner pairing required"})
+            request.state.prompted_scan_credential = True
     return await call_next(request)
 
 
@@ -227,6 +272,13 @@ class ScanQueueRequest(ScanRequest):
     count: int = Field(default=1, ge=1, le=100, description="Number of documents to scan")
 
 
+def uses_assisted_scan():
+    return sys.platform == "darwin" and provider.name == "folder" and not config.button_assign_case
+
+
+app.include_router(assisted_routes(config, uses_assisted_scan))
+
+
 @app.get("/health")
 def health() -> Dict[str, Any]:
     return {
@@ -234,6 +286,8 @@ def health() -> Dict[str, Any]:
         "agent": "edi-scan-agent",
         "version": __version__,
         "provider": provider.name,
+        "assistedScan": uses_assisted_scan(),
+        "scanInbox": config.button_assign_case,
         "automaticButtonUpload": config.button_auto_upload,
         "time": datetime.now(timezone.utc).isoformat(),
     }
@@ -369,7 +423,9 @@ async def _capture_and_upload(
 
 
 @app.post("/scan")
-async def scan(req: ScanRequest):
+async def scan(req: ScanRequest, request: Request):
+    if getattr(request.state, "prompted_scan_credential", False):
+        req.upload = False
     try:
         return await _capture_and_upload(req)
     except ScanError as exc:
@@ -565,6 +621,21 @@ async def scan_batch_delete(session_id: str) -> Any:
     return {"status": "success", "deleted": True}
 
 
+@app.get("/scan-inbox")
+def scan_inbox(response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    return spool.pending(inbox=True)
+
+
+@app.get("/scan-inbox/{capture_id}")
+def read_scan_inbox(capture_id: str):
+    try:
+        data, mime = spool.read(capture_id, inbox_only=True)
+        return Response(content=data, media_type=mime, headers={"Cache-Control": "no-store"})
+    except (KeyError, ValueError):
+        return JSONResponse(status_code=404, content={"message": "Scan not found in the inbox"})
+
+
 @app.get("/pending")
 def pending_captures():
     return spool.pending()
@@ -580,9 +651,9 @@ def read_pending(capture_id: str):
 
 
 @app.delete("/pending/{capture_id}")
-def acknowledge_pending(capture_id: str):
+def acknowledge_pending(capture_id: str, request: Request):
     try:
-        spool.acknowledge(capture_id)
+        spool.acknowledge(capture_id, manual_only=getattr(request.state, "prompted_scan_credential", False))
         return Response(status_code=204)
     except ValueError:
         return JSONResponse(status_code=400, content={"message": "Invalid capture identifier"})
@@ -595,6 +666,8 @@ async def ingest_acquired_file(file: UploadFile = File(...)):
     if not data or len(data) > 100 * 1024 * 1024:
         return JSONResponse(status_code=413, content={"message": "Capture size exceeds limit"})
     if data.startswith(b"%PDF-"):
+        if config.button_assign_case and not data[-2048:].rstrip().endswith(b"%%EOF"):
+            return JSONResponse(status_code=409, content={"message": "The PDF is still being written"})
         mime = "application/pdf"
     else:
         try:
@@ -606,11 +679,24 @@ async def ingest_acquired_file(file: UploadFile = File(...)):
                 mime = "image/png" if image.format == "PNG" else "image/jpeg"
         except Exception:
             return JSONResponse(status_code=400, content={"message": "Only PDF, PNG and JPEG are accepted"})
-    capture_id = spool.save(data, mime, 1, automatic=config.button_auto_upload, filename=file.filename)
-    return {"captureId": capture_id, "status": "QUEUED_FOR_UPLOAD" if config.button_auto_upload else "PENDING"}
+    automatic = config.button_auto_upload and not config.button_assign_case
+    capture_id = spool.save(data, mime, 1, automatic=automatic, filename=file.filename, inbox=config.button_assign_case)
+    return {"captureId": capture_id, "status": "QUEUED_FOR_UPLOAD" if automatic else "PENDING"}
 
 
 if __name__ == "__main__":
     import uvicorn
 
-    uvicorn.run(app, host=config.host, port=config.port)
+    if "--gradle-managed" in sys.argv:
+        import os
+        from pathlib import Path
+
+        class ManagedServer(uvicorn.Server):
+            async def startup(self, sockets=None):
+                await super().startup(sockets=sockets)
+                if self.started and not self.should_exit:
+                    Path(f".scanner-ready-{os.getpid()}").touch()
+
+        ManagedServer(uvicorn.Config(app, host=config.host, port=config.port)).run()
+    else:
+        uvicorn.run(app, host=config.host, port=config.port)

@@ -10,7 +10,7 @@ import org.springframework.http.HttpStatus;
 
 @Service
 public class AccountService {
-    public static final Set<String> ROLES = Set.of("ROLE_ADMIN", "ROLE_OPERATOR", "ROLE_REVIEWER", "ROLE_SUPERVISOR", "ROLE_AUDITOR");
+    public static final Set<String> ROLES = Set.of("ROLE_ADMIN", "ROLE_OPERATOR", "ROLE_REVIEWER", "ROLE_SUPERVISOR", "ROLE_APPROVER");
     public record Account(UUID id, String email, List<String> roles, String hash, boolean enabled, int version) {}
     private final JdbcTemplate jdbc;
     private final PasswordEncoder encoder;
