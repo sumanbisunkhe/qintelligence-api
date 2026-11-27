@@ -39,12 +39,13 @@ class CaptureSpool:
         finally:
             connection.close()
 
-    def save(self, data: bytes, mime: str, pages: int, automatic=False, filename=None, inbox=False):
+    def save(self, data: bytes, mime: str, pages: int, automatic=False, filename=None, inbox=False, deduplicate=True):
         digest = hashlib.sha256(data).hexdigest()
         with self.connection() as db:
-            existing = db.execute("SELECT id FROM captures WHERE sha256=? AND automatic=? AND inbox=? AND (state='PENDING' OR automatic=1 OR inbox=1)", (digest, int(automatic), int(inbox))).fetchone()
-            if existing:
-                return existing[0]
+            if deduplicate:
+                existing = db.execute("SELECT id FROM captures WHERE sha256=? AND automatic=? AND inbox=? AND (state='PENDING' OR automatic=1 OR inbox=1)", (digest, int(automatic), int(inbox))).fetchone()
+                if existing:
+                    return existing[0]
             capture_id = str(uuid.uuid4())
             path = self.root / (capture_id + ".encrypted")
             with path.open("xb") as output:

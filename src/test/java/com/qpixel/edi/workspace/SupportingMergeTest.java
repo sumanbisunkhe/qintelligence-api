@@ -35,6 +35,8 @@ class SupportingMergeTest {
         var storage=mock(LocalStorageService.class);when(storage.directory("assembled")).thenReturn(directory);
         when(documents.findById(draft.getId())).thenReturn(Optional.of(draft));
         when(documents.findById(target.getId())).thenReturn(Optional.of(target));
+        when(jdbc.queryForObject("SELECT count(*) FROM documents d WHERE CAST(d.id AS VARCHAR)=? AND d.forwarded_for_review=false",
+                Long.class, target.getId().toString())).thenReturn(1L);
         when(jdbc.queryForList("SELECT capture_state,archived FROM documents WHERE id=? FOR UPDATE",draft.getId()))
             .thenReturn(List.of(Map.of("capture_state","OPEN","archived",false)));
         when(jdbc.queryForList("SELECT * FROM capture_pages WHERE document_id=? AND excluded=false ORDER BY ordinal",draft.getId()))

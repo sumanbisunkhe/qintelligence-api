@@ -123,7 +123,9 @@ Run the scanner agent with the workstation's hardware driver and the web app
 origin configured in `SCANNER_CORS_ORIGINS`. In **Settings → Scanner pairing**,
 save the same `SCANNER_TOKEN` used by the local agents that will run prompted
 scans. Use the updated agent on each workstation. Operators select **Scan
-documents** in their claim case and choose a document type.
+documents** in their claim case to open the scan dialog. Choose a document type
+and scan settings, then select **Start scan** to capture the document and save
+it to the claim case.
 
 QScan uses one pairing configuration for the workspace. The backend encrypts
 the saved token with a key derived from `JWT_SECRET` and supplies the browser
@@ -131,8 +133,11 @@ with short-lived scan credentials. Save the scanner token again after changing
 `JWT_SECRET`.
 Use **Single document** for one capture or **Batch** to load and scan each
 document in turn. With an automatic document feeder, one capture can contain
-multiple pages. Each captured document is added to the current case and queued
-for OCR.
+multiple pages. In Batch mode, select **Scan next document** after loading the
+next document. **Finish batch** saves all captured pages in scan order as one
+PDF in the current case and queues it for OCR. For supporting scans, choose
+the main document from the case before scanning. The captured pages are
+appended to that document and it is queued for OCR.
 
 ### Assign physical-button scans to a claim case
 
@@ -145,8 +150,9 @@ for OCR.
 5. Press **Scan** on the printer. Under **Claim Cases → Scan inbox**, choose
    **Assign scans**, select a case and document type, then save.
 
-Inbox scans stay on the workstation until assigned. A multipage PDF becomes
-one document. Separate files can be assigned together. Inbox scans bypass
+Inbox scans stay on the workstation until assigned. A multipage PDF stays
+together. When assigning supporting scans, select a main document to append
+the pages to it and queue it for OCR. Inbox scans bypass
 automatic uploads even when the workstation has automatic upload enabled.
 Windows direct scanning remains available through **Scan documents**.
 

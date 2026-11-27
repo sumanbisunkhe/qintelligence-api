@@ -572,4 +572,5 @@ ALTER TABLE scan_settings
  ADD CONSTRAINT scan_settings_mode_check CHECK (mode IN ('AUTOMATIC', 'PROMPTED', 'BOTH', 'DISABLED'));
 INSERT INTO scan_settings(id, mode) VALUES (1, 'AUTOMATIC') ON CONFLICT (id) DO NOTHING;
 ALTER TABLE scanner_uploads ADD COLUMN IF NOT EXISTS prompted_folder_id uuid;
+ALTER TABLE scanner_uploads ADD COLUMN IF NOT EXISTS merged_into_main boolean NOT NULL DEFAULT false;
 ALTER TABLE scan_settings ADD COLUMN IF NOT EXISTS pairing_token text;

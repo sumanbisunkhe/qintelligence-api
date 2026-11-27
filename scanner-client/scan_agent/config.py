@@ -66,6 +66,7 @@ class Config:
     color_mode: str = os.getenv("SCANNER_DEFAULT_COLOR_MODE", "color")
     format: str = os.getenv("SCANNER_DEFAULT_FORMAT", "jpg")
     pages: int = _env_int("SCANNER_DEFAULT_PAGES", 1)
+    auto_feed: bool = _env_bool("SCANNER_DEFAULT_AUTO_FEED", False)
 
     # Optional direct push into the EDI backend after each capture. Web clients
     # can also pass "upload_url" per request to override this default.

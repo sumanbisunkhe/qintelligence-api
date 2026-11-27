@@ -97,7 +97,7 @@ public class FileFolderController {
 
     private List<Map<String,Object>> visibleDocuments(UUID folderId) {
         String viewer=DocumentAccess.viewer();
-        String query="SELECT d.id,d.document_name AS \"documentName\",d.document_type AS \"documentType\",d.document_type_raw AS \"documentTypeRaw\",d.json_path,d.status,d.review_state AS \"reviewState\",d.review_version AS \"reviewVersion\",d.page_count AS \"pageCount\",d.created_at AS \"createdAt\",d.updated_at AS \"updatedAt\",d.captured_by AS \"capturedBy\",d.capture_state AS \"captureState\",d.progress,fd.added_by AS \"addedBy\",fd.added_at AS \"addedAt\" FROM document_folder_documents fd JOIN documents d ON d.id=fd.document_id WHERE fd.folder_id=? AND d.archived=false" + DocumentAccess.forwardedFilter();
+        String query="SELECT d.id,d.document_name AS \"documentName\",d.document_type AS \"documentType\",d.document_type_raw AS \"documentTypeRaw\",d.json_path,d.status,d.review_state AS \"reviewState\",d.review_version AS \"reviewVersion\",d.page_count AS \"pageCount\",d.created_at AS \"createdAt\",d.updated_at AS \"updatedAt\",d.captured_by AS \"capturedBy\",d.capture_state AS \"captureState\",d.progress,d.supporting_document_id AS \"mainDocumentId\",(d.supporting_document_id IS NULL AND d.original_path IS NOT NULL AND d.capture_state IS DISTINCT FROM 'OPEN') AS \"availableAsMain\",fd.added_by AS \"addedBy\",fd.added_at AS \"addedAt\" FROM document_folder_documents fd JOIN documents d ON d.id=fd.document_id WHERE fd.folder_id=? AND d.archived=false" + DocumentAccess.forwardedFilter();
         var order = " ORDER BY fd.added_at DESC,d.document_name";
         var rows = viewer == null
                 ? jdbc.queryForList(query + order, folderId)
@@ -143,17 +143,30 @@ public class FileFolderController {
 
     @PostMapping("/{folderId}/scans")
     @Transactional(rollbackFor = IOException.class)
-    public Map<String,Object> addScan(@PathVariable UUID folderId, @RequestParam MultipartFile file,
-                                      @RequestParam String documentType, @RequestHeader("Idempotency-Key") UUID key) throws IOException {
+    public Map<String,Object> addScan(@PathVariable UUID folderId, @RequestParam("file") List<MultipartFile> files,
+                                      @RequestParam String documentType, @RequestHeader("Idempotency-Key") UUID key,
+                                      @RequestParam(required = false) UUID mainDocumentId,
+                                      @RequestParam(defaultValue = "false") boolean mergeSupporting) throws IOException {
         settings.requireMode(ScanSettingsController.Mode.PROMPTED);
         requireFolder(folderId);
         if (jdbc.queryForObject("SELECT count(*) FROM document_types WHERE name=? AND is_active=true", Long.class, documentType) == 0)
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Choose an active document type.");
-        var response = scanner.store(file, documentType, key, folderId);
+        if (CaptureController.supporting(documentType) && mainDocumentId == null)
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Choose a main document for the supporting scan.");
+        if (!CaptureController.supporting(documentType) && mainDocumentId != null)
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Only supporting scans can link to a main document.");
+        if (mergeSupporting && mainDocumentId == null)
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Choose a main document to merge the supporting scan.");
+        if (files.isEmpty())
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Scan at least one document.");
+        var response = files.size() > 1
+                ? scanner.storeBatch(files, documentType, key, folderId, mainDocumentId, mergeSupporting)
+                : mainDocumentId == null ? scanner.store(files.get(0), documentType, key, folderId)
+                : scanner.store(files.get(0), documentType, key, folderId, mainDocumentId, mergeSupporting);
         var data = (Map<?,?>) response.getBody().getData();
         UUID id = UUID.fromString(data.get("documentId").toString());
         // A replay confirms the original upload without reattaching a subsequently removed document.
-        if (response.getStatusCode() != HttpStatus.OK) {
+        if (response.getStatusCode() != HttpStatus.OK && !mergeSupporting) {
             jdbc.update("UPDATE documents SET captured_by=? WHERE id=?", audit.actor(), id);
             attach(folderId, id);
             audit.record("DOCUMENTS_ADDED_TO_FOLDER", folderId, Map.of("documentIds", List.of(id)));

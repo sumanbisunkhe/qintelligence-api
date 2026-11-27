@@ -52,7 +52,7 @@ class ScannerUploadControllerTest {
         var settings = mock(ScanSettingsController.class);
         doThrow(new ResponseStatusException(org.springframework.http.HttpStatus.CONFLICT))
             .when(settings).requireMode(ScanSettingsController.Mode.AUTOMATIC);
-        var controller = new ScannerUploadController(jdbc, documents, settings);
+        var controller = new ScannerUploadController(jdbc, documents, settings, null);
         var error = assertThrows(ResponseStatusException.class, () -> controller.upload(
             new MockMultipartFile("file", "source".getBytes()), "MISCELLANEOUS", UUID.randomUUID()));
         assertEquals(409, error.getStatusCode().value());
@@ -76,8 +76,8 @@ class ScannerUploadControllerTest {
         context.setAuthentication(new org.springframework.security.authentication.UsernamePasswordAuthenticationToken(
             "operator@example.test", "", List.of(new org.springframework.security.core.authority.SimpleGrantedAuthority("ROLE_OPERATOR"))));
         try {
-            assertEquals(id, controller.addScan(folder, file, "Invoice", key).get("documentId"));
-            assertEquals(id, controller.addScan(folder, file, "Invoice", key).get("documentId"));
+            assertEquals(id, controller.addScan(folder, List.of(file), "Invoice", key, null, false).get("documentId"));
+            assertEquals(id, controller.addScan(folder, List.of(file), "Invoice", key, null, false).get("documentId"));
         } finally {
             org.springframework.security.core.context.SecurityContextHolder.clearContext();
         }
@@ -89,18 +89,18 @@ class ScannerUploadControllerTest {
         var jdbc = mock(JdbcTemplate.class); var documents = mock(DocumentController.class);
         UUID capture = UUID.randomUUID(), document = UUID.randomUUID();
         var file = new MockMultipartFile("file", "scan.pdf", "application/pdf", "source".getBytes());
-        when(jdbc.queryForList("SELECT document_id,sha256,prompted_folder_id FROM scanner_uploads WHERE capture_id=?", capture))
+        when(jdbc.queryForList("SELECT document_id,sha256,prompted_folder_id,merged_into_main FROM scanner_uploads WHERE capture_id=?", capture))
             .thenReturn(List.of(Map.of("document_id", document, "sha256", FileInspection.sha256("source"))));
-        var result = new ScannerUploadController(jdbc, documents, mock(ScanSettingsController.class)).upload(file, "MISCELLANEOUS", capture);
+        var result = new ScannerUploadController(jdbc, documents, mock(ScanSettingsController.class), null).upload(file, "MISCELLANEOUS", capture);
         assertEquals(document.toString(), ((Map<?,?>) result.getBody().getData()).get("documentId"));
         verifyNoInteractions(documents);
     }
     @Test void reusedKeyWithDifferentContentIsRejected() {
         var jdbc = mock(JdbcTemplate.class); var documents = mock(DocumentController.class);
         UUID key = UUID.randomUUID();
-        when(jdbc.queryForList("SELECT document_id,sha256,prompted_folder_id FROM scanner_uploads WHERE capture_id=?", key))
+        when(jdbc.queryForList("SELECT document_id,sha256,prompted_folder_id,merged_into_main FROM scanner_uploads WHERE capture_id=?", key))
             .thenReturn(List.of(Map.of("document_id", UUID.randomUUID(), "sha256", "different")));
-        var controller = new ScannerUploadController(jdbc, documents, mock(ScanSettingsController.class));
+        var controller = new ScannerUploadController(jdbc, documents, mock(ScanSettingsController.class), null);
         var error = assertThrows(ResponseStatusException.class, () -> controller.upload(
             new MockMultipartFile("file", "new bytes".getBytes()), "MISCELLANEOUS", key));
         assertEquals(409, error.getStatusCode().value()); verifyNoInteractions(documents);
@@ -111,7 +111,78 @@ class ScannerUploadControllerTest {
         var file = new MockMultipartFile("file", "source".getBytes());
         ResponseEntity<ApiResponse<Object>> response = ResponseEntity.accepted().body(ApiResponse.success(Map.of("documentId", id.toString())));
         when(documents.upload(file, "MISCELLANEOUS", null, null)).thenReturn(response);
-        assertSame(response, new ScannerUploadController(jdbc, documents, mock(ScanSettingsController.class)).upload(file, "MISCELLANEOUS", key));
+        assertSame(response, new ScannerUploadController(jdbc, documents, mock(ScanSettingsController.class), null).upload(file, "MISCELLANEOUS", key));
         verify(jdbc).update("INSERT INTO scanner_uploads(capture_id,document_id,sha256,prompted_folder_id) VALUES (?,?,?,?)", key, id, FileInspection.sha256("source"), null);
+    }
+
+    @Test void supportingCaptureLinksToMainAndRejectsReassignmentOnRetry() throws Exception {
+        var jdbc = mock(JdbcTemplate.class);
+        var documents = mock(DocumentController.class);
+        var scanner = new ScannerUploadController(jdbc, documents, mock(ScanSettingsController.class), null);
+        UUID key = UUID.randomUUID(), folder = UUID.randomUUID(), main = UUID.randomUUID(), id = UUID.randomUUID();
+        var file = new MockMultipartFile("file", "source".getBytes());
+        var lookup = "SELECT document_id,sha256,prompted_folder_id,merged_into_main FROM scanner_uploads WHERE capture_id=?";
+        when(jdbc.queryForList(lookup, key)).thenReturn(List.of(), List.of(
+                Map.of("document_id", id, "sha256", FileInspection.sha256("source"), "prompted_folder_id", folder)));
+        when(jdbc.queryForList(startsWith("SELECT d.document_type_raw"), eq(folder), eq(main)))
+                .thenReturn(List.of(Map.of("document_type_raw", "Invoice")));
+        when(jdbc.queryForObject("SELECT supporting_document_id FROM documents WHERE id=?", UUID.class, id)).thenReturn(main);
+        when(documents.upload(file, "Supporting Document", null, null)).thenReturn(
+                ResponseEntity.accepted().body(ApiResponse.success(Map.of("documentId", id.toString()))));
+        var context = org.springframework.security.core.context.SecurityContextHolder.getContext();
+        context.setAuthentication(new org.springframework.security.authentication.UsernamePasswordAuthenticationToken(
+                "admin@example.test", "", List.of(new org.springframework.security.core.authority.SimpleGrantedAuthority("ROLE_ADMIN"))));
+        try {
+            scanner.store(file, "Supporting Document", key, folder, main, false);
+            assertEquals(409, assertThrows(ResponseStatusException.class,
+                    () -> scanner.store(file, "Supporting Document", key, folder, UUID.randomUUID(), false)).getStatusCode().value());
+        } finally {
+            org.springframework.security.core.context.SecurityContextHolder.clearContext();
+        }
+        verify(jdbc).update("UPDATE documents SET supporting_document_id=? WHERE id=?", main, id);
+        verify(documents).upload(file, "Supporting Document", null, null);
+    }
+
+    @Test void supportingScanMergesOnceAndReturnsTheMainDocumentOnRetry() throws Exception {
+        var jdbc = mock(JdbcTemplate.class);
+        var documents = mock(DocumentController.class);
+        var captures = mock(CaptureController.class);
+        var scanner = new ScannerUploadController(jdbc, documents, mock(ScanSettingsController.class), captures);
+        UUID key = UUID.randomUUID(), folder = UUID.randomUUID(), main = UUID.randomUUID();
+        var file = new MockMultipartFile("file", "source".getBytes());
+        when(jdbc.queryForList("SELECT document_id,sha256,prompted_folder_id,merged_into_main FROM scanner_uploads WHERE capture_id=?", key))
+                .thenReturn(List.of(), List.of(Map.of("document_id", main, "sha256", FileInspection.sha256("source"),
+                        "prompted_folder_id", folder, "merged_into_main", true)));
+        when(jdbc.queryForList(startsWith("SELECT d.document_type_raw"), eq(folder), eq(main)))
+                .thenReturn(List.of(Map.of("document_type_raw", "Invoice")));
+        when(captures.finalizeScans(List.of(file), "Supporting", main)).thenReturn(main);
+        var context = org.springframework.security.core.context.SecurityContextHolder.getContext();
+        context.setAuthentication(new org.springframework.security.authentication.UsernamePasswordAuthenticationToken(
+                "admin@example.test", "", List.of(new org.springframework.security.core.authority.SimpleGrantedAuthority("ROLE_ADMIN"))));
+        try {
+            assertEquals(202, scanner.store(file, "Supporting", key, folder, main, true).getStatusCode().value());
+            var replay = scanner.store(file, "Supporting", key, folder, main, true);
+            assertEquals(200, replay.getStatusCode().value());
+            assertEquals(main.toString(), ((Map<?, ?>) replay.getBody().getData()).get("documentId"));
+        } finally {
+            org.springframework.security.core.context.SecurityContextHolder.clearContext();
+        }
+        verify(captures).finalizeScans(List.of(file), "Supporting", main);
+        verifyNoInteractions(documents);
+    }
+
+    @Test void promptedBatchFinalizesAllScansInOneDocumentInOrder() throws Exception {
+        var jdbc = mock(JdbcTemplate.class);
+        var documents = mock(DocumentController.class);
+        var captures = mock(CaptureController.class);
+        var scanner = new ScannerUploadController(jdbc, documents, mock(ScanSettingsController.class), captures);
+        UUID key = UUID.randomUUID(), folder = UUID.randomUUID(), document = UUID.randomUUID();
+        List<org.springframework.web.multipart.MultipartFile> files = List.of(
+                new MockMultipartFile("file", "first".getBytes()), new MockMultipartFile("file", "second".getBytes()));
+        when(captures.finalizeScans(files, "Invoice", null)).thenReturn(document);
+        var result = scanner.storeBatch(files, "Invoice", key, folder, null, false);
+        assertEquals(document.toString(), ((Map<?, ?>) result.getBody().getData()).get("documentId"));
+        verify(captures).finalizeScans(files, "Invoice", null);
+        verifyNoInteractions(documents);
     }
 }

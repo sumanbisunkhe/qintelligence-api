@@ -3,6 +3,8 @@ package com.qpixel.edi.workspace;
 import com.qpixel.edi.entity.*;
 import com.qpixel.edi.repository.DocumentRepository;
 import com.qpixel.edi.service.impl.LocalStorageService;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.PersistenceContext;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -22,6 +24,8 @@ import java.util.*;
 
 @RestController @RequestMapping("/api/v1/captures")
 public class CaptureController {
+    @PersistenceContext
+    private EntityManager entityManager;
     private final JdbcTemplate jdbc;private final DocumentRepository documents;private final LocalStorageService storage;
     private final FileInspection inspection;private final ClaimsController claims;private final ProcessingJobs jobs;private final AuditService audit;
     private final int maxPages;
@@ -32,8 +36,17 @@ public class CaptureController {
     public record Start(@Size(max=100) String claimId,@Size(max=100) String documentType,UUID existingDocumentId) {
         public Start(String claimId,String documentType) { this(claimId,documentType,null); }
     }
-    private boolean supporting(String type) {
+    static boolean supporting(String type) {
         return type!=null && Set.of("supporting","supporting only","supporting document","supporting documents").contains(type.strip().toLowerCase(Locale.ROOT).replaceAll("[_-]+"," ").replaceAll("\\s+"," "));
+    }
+
+    UUID finalizeScans(List<MultipartFile> files, String documentType, UUID mainDocumentId) throws IOException {
+        UUID captureId = createCapture(documentType, mainDocumentId).getId();
+        for (var file : files) add(captureId, file, null);
+        // Adding pages updates the draft version through JDBC in the same transaction.
+        var capture = documents.findById(captureId).orElseThrow();
+        entityManager.refresh(capture);
+        return finish(captureId, capture.getCaptureVersion()).getId();
     }
     public record Edit(@NotNull UUID id,@Min(0) @Max(270) int rotation,boolean excluded) {}
     public record PageEdits(@Min(0) long expectedVersion,@NotEmpty @Size(max=500) List<@Valid Edit> pages) {}
@@ -45,11 +58,14 @@ public class CaptureController {
             existing=documents.findById(input.existingDocumentId()).orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND,"Existing document not found"));
             if(existing.isArchived()) throw new ResponseStatusException(HttpStatus.CONFLICT,"Archived documents cannot receive supporting documents");
         } else if(input.existingDocumentId()!=null) throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Only supporting uploads can link an existing document");
-        UUID id=UUID.randomUUID();var doc=new Document(id,DocumentType.fromValue(input.documentType()),null,DocumentStatus.DRAFT);
-        doc.setDocumentTypeRaw(input.documentType()==null ? null : input.documentType().strip());
+        return createCapture(input.documentType(), input.existingDocumentId());
+    }
+    private Document createCapture(String documentType, UUID mainDocumentId) {
+        UUID id=UUID.randomUUID();var doc=new Document(id,DocumentType.fromValue(documentType),null,DocumentStatus.DRAFT);
+        doc.setDocumentTypeRaw(documentType==null ? null : documentType.strip());
         doc.setCaptureState("OPEN");doc.setProgress(0);doc.setPageCount(0);
-        if(existing!=null) doc.setSupportingDocumentId(existing.getId());
-        documents.saveAndFlush(doc);audit.record("CAPTURE_STARTED",id,Map.of("documentType",Objects.toString(input.documentType(),"")));return doc;
+        doc.setSupportingDocumentId(mainDocumentId);
+        documents.saveAndFlush(doc);audit.record("CAPTURE_STARTED",id,Map.of("documentType",Objects.toString(documentType,"")));return doc;
     }
     public record SavedCapture(UUID id,String documentName,String documentType,String claimId,String claimNumber,String claimantName,int pageCount,java.time.OffsetDateTime updatedAt) {}
     @GetMapping public List<SavedCapture> saved(@RequestParam(defaultValue="") String q) {

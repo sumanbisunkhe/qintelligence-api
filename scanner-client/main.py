@@ -255,7 +255,7 @@ class ScanRequest(BaseModel):
     format: Optional[str] = Field(default=None, description="jpg | png | pdf")
     pages: Optional[int] = Field(default=None, ge=1, le=100)
     show_ui: bool = False
-    auto_feed: bool = False
+    auto_feed: Optional[bool] = None
     document_type: Optional[str] = None
     upload_url: Optional[str] = None
     upload: Optional[bool] = None
@@ -280,7 +280,7 @@ app.include_router(assisted_routes(config, uses_assisted_scan))
 
 
 @app.get("/health")
-def health() -> Dict[str, Any]:
+async def health() -> Dict[str, Any]:
     return {
         "status": "ok",
         "agent": "edi-scan-agent",
@@ -326,7 +326,7 @@ def _scan_options(req: ScanRequest) -> ScanOptions:
         color_mode=req.color_mode or config.color_mode,
         pages=req.pages or config.pages,
         show_ui=req.show_ui,
-        auto_feed=req.auto_feed,
+        auto_feed=config.auto_feed if req.auto_feed is None else req.auto_feed,
     )
 
 
@@ -357,7 +357,7 @@ async def _capture_and_upload(
         locked_scan, _scan_options(req)
     )
     data, mime, page_count = encode_pages(images, fmt, _scan_options(req).resolution)
-    recovery_id = spool.save(data, mime, page_count)
+    recovery_id = spool.save(data, mime, page_count, deduplicate=req.upload is not False)
 
     display = "pdf" if fmt == "pdf" else fmt
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
@@ -687,6 +687,10 @@ async def ingest_acquired_file(file: UploadFile = File(...)):
 if __name__ == "__main__":
     import uvicorn
 
+    # Use the pure-Python HTTP parser even when an optional httptools
+    # installation is importable but its native parser is unavailable.
+    server_config = uvicorn.Config(app, host=config.host, port=config.port, http="h11")
+
     if "--gradle-managed" in sys.argv:
         import os
         from pathlib import Path
@@ -695,8 +699,10 @@ if __name__ == "__main__":
             async def startup(self, sockets=None):
                 await super().startup(sockets=sockets)
                 if self.started and not self.should_exit:
-                    Path(f".scanner-ready-{os.getpid()}").touch()
+                    ready_file = os.environ.get("EDI_SCANNER_READY_FILE")
+                    if ready_file:
+                        Path(ready_file).touch()
 
-        ManagedServer(uvicorn.Config(app, host=config.host, port=config.port)).run()
+        ManagedServer(server_config).run()
     else:
-        uvicorn.run(app, host=config.host, port=config.port)
+        uvicorn.Server(server_config).run()

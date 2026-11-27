@@ -62,20 +62,23 @@ abstract class ScannerProcess implements org.gradle.api.services.BuildService<or
 	private Process process
 
 	void start(List<String> command, File directory) {
-		process = new ProcessBuilder(command).directory(directory).inheritIO().start()
+		def readyFile = new File(directory, '.scanner-ready-' + UUID.randomUUID())
+		def builder = new ProcessBuilder(command).directory(directory).inheritIO()
+		builder.environment().put('EDI_SCANNER_READY_FILE', readyFile.absolutePath)
 		try {
+			process = builder.start()
 			long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(15)
 			while (System.nanoTime() < deadline) {
 				if (!process.isAlive()) {
 					throw new GradleException("Scanner agent exited during startup (code ${process.exitValue()}). Check the Python output above.")
 				}
 				// The launcher exits if it cannot bind and signals readiness from Uvicorn's startup hook.
-				if (new File(directory, '.scanner-ready-' + process.pid()).isFile()) return
+				if (readyFile.isFile()) return
 				Thread.sleep(100)
 			}
 			throw new GradleException('Scanner agent did not finish starting within 15 seconds. Check the Python output above.')
 		} finally {
-			new File(directory, '.scanner-ready-' + process.pid()).delete()
+			readyFile.delete()
 		}
 	}
 

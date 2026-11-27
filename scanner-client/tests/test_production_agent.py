@@ -25,6 +25,14 @@ class AgentSecurityTests(unittest.TestCase):
         self.assertEqual(self.client.get('/sources').status_code, 401)
         self.assertEqual(self.client.get('/sources', headers=self.headers).status_code, 200)
 
+    def test_separate_manual_scans_get_separate_capture_keys(self):
+        with patch.object(main, 'encode_pages', return_value=(b'identical pages', 'application/pdf', 1)):
+            first = self.client.post('/scan', headers=self.headers, json={'upload': False})
+            second = self.client.post('/scan', headers=self.headers, json={'upload': False})
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(second.status_code, 200)
+        self.assertNotEqual(first.json()['captureId'], second.json()['captureId'])
+
     def test_short_lived_credential_is_scoped_and_disables_direct_upload(self):
         import base64
         import hmac

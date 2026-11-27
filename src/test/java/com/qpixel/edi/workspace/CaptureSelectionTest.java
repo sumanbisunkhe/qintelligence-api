@@ -31,7 +31,10 @@ class CaptureSelectionTest {
         var claims=mock(ClaimsController.class);var documents=mock(DocumentRepository.class);
         var parent=new com.qpixel.edi.entity.Document(UUID.randomUUID(),com.qpixel.edi.entity.DocumentType.MISCELLANEOUS,null,com.qpixel.edi.entity.DocumentStatus.COMPLETED);
         parent.setClaimId("claim");when(documents.findById(parent.getId())).thenReturn(Optional.of(parent));
-        var controller=new CaptureController(mock(JdbcTemplate.class),documents,mock(LocalStorageService.class),mock(FileInspection.class),claims,mock(ProcessingJobs.class),mock(AuditService.class),500);
+        var jdbc=mock(JdbcTemplate.class);
+        when(jdbc.queryForObject("SELECT count(*) FROM documents d WHERE CAST(d.id AS VARCHAR)=? AND d.forwarded_for_review=false",
+                Long.class, parent.getId().toString())).thenReturn(1L);
+        var controller=new CaptureController(jdbc,documents,mock(LocalStorageService.class),mock(FileInspection.class),claims,mock(ProcessingJobs.class),mock(AuditService.class),500);
         assertThrows(ResponseStatusException.class,()->controller.start(new CaptureController.Start("claim","Supporting")));
         var result=controller.start(new CaptureController.Start("claim","Supporting",parent.getId()));
         assertEquals(parent.getId(),result.getSupportingDocumentId());assertNull(result.getClaimId());verifyNoInteractions(claims);
